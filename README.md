@@ -28,7 +28,7 @@ Linux for handheld consoles built around Actions ATM7051H. Start with your devic
 
 | Branch | Focus | Publication |
 | --- | --- | --- |
-| [Linux 3.x](https://github.com/listyque/OpenATM/tree/linux-3.x) | Legacy kernel and PowerVR SGX540 | Overview only |
-| [Linux 7.x + Mesa](https://github.com/listyque/OpenATM/tree/linux-7.x-mesa) | Newer kernel and Mesa graphics | Overview only |
+| [Linux 3.x](https://github.com/listyque/OpenATM/tree/linux-3.x) | Legacy kernel and PowerVR SGX540 | Port sources |
+| [Linux 7.x + Mesa](https://github.com/listyque/OpenATM/tree/linux-7.x-mesa) | Newer kernel and Mesa graphics | Port sources |
 
-The two branches share this project index. Kernel sources and boot images are pending publication. Check the device page before choosing any firmware.
+[XGB35 board sources](https://github.com/listyque/xgb35-firmware/tree/openatm) · Boot images are separate from the source branches.

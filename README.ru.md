@@ -28,7 +28,7 @@ Linux для портативных консолей на базе Actions ATM70
 
 | Ветка | Направление | Публикация |
 | --- | --- | --- |
-| [Linux 3.x](https://github.com/listyque/OpenATM/tree/linux-3.x) | Классическое ядро и PowerVR SGX540 | Пока только описание |
-| [Linux 7.x + Mesa](https://github.com/listyque/OpenATM/tree/linux-7.x-mesa) | Новое ядро и графика Mesa | Пока только описание |
+| [Linux 3.x](https://github.com/listyque/OpenATM/tree/linux-3.x) | Классическое ядро и PowerVR SGX540 | Исходники порта |
+| [Linux 7.x + Mesa](https://github.com/listyque/OpenATM/tree/linux-7.x-mesa) | Новое ядро и графика Mesa | Исходники порта |
 
-Исходники ядра и загрузочные образы ещё не опубликованы. Перед выбором прошивки сверьте модель и ревизию на странице устройства.
+[Исходники XGB35](https://github.com/listyque/xgb35-firmware/tree/openatm) · Загрузочные образы в эти ветки не входят.
