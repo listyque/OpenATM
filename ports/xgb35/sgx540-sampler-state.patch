@@ -1,0 +1,29 @@
+--- a/src/gallium/drivers/sgx/sgx_texture.c
++++ b/src/gallium/drivers/sgx/sgx_texture.c
+@@ -1172,3 +1172,26 @@
+                             !sgx_screen(prsc->screen)->core->npot_mip_hangs);
+ 
++   /* The 540 uses the legacy texture state for the common RGBA8 surfaces. */
++   if (sgx_screen(prsc->screen)->core->id == 0x0114 &&
++       getenv("SGX_TEST_SGX540_LEGACY_TEXTURE") &&
++       view->target == PIPE_TEXTURE_2D && !chain && !flat && !volume &&
++       !res->plane_format && (fmt == 0x0c || fmt == 0x0d) &&
++       (res->texture || res->pitch == align(w, 8))) {
++      const struct sgxws_ht_tex image = {
++         .va = res->bo.va + sgx_tex_offset(prsc, base, 0),
++         .w = w, .h = h,
++         .t1_format = fmt,
++         .twiddled = res->texture && sgx_tex_twiddled(prsc, w, h),
++         .mips = mips,
++         .linear = sampler && sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR,
++         .min_linear = sampler && sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR,
++         .mip_linear = mips && sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR,
++         .wrap_s = sampler ? wrap(sampler->wrap_s) : 0,
++         .wrap_t = sampler ? wrap(sampler->wrap_t) : 0,
++      };
++      sgxws_ht_tex_words(&image, t);
++      t[3] = 0;
++      return;
++   }
++
+    sgx_pack(&t[0], TEXSTATE_WORD0, t0)

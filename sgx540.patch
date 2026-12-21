@@ -1,0 +1,2404 @@
+diff --git a/drm/powervr_sgx/Makefile b/drm/powervr_sgx/Makefile
+index fa6514b8..6a0a2b06 100644
+--- a/drm/powervr_sgx/Makefile
++++ b/drm/powervr_sgx/Makefile
+@@ -32,7 +32,7 @@ powervr_sgx-y := \
+ powervr_sgx-$(CONFIG_DEBUG_FS) += pvrsgx_debugfs.o
+ powervr_sgx-$(CONFIG_PM) += pvrsgx_pm.o
+ powervr_sgx-$(CONFIG_DRM_POWERVR_SGX_GMA500) += pvrsgx_aux.o
+-powervr_sgx-$(CONFIG_DRM_POWERVR_SGX_OF) += pvrsgx_of.o
++powervr_sgx-$(CONFIG_DRM_POWERVR_SGX_OF) += pvrsgx_of.o pvrsgx_sgx540_probe.o
+ 
+ obj-$(CONFIG_DRM_POWERVR_SGX) += powervr_sgx.o
+ else
+diff --git a/drm/powervr_sgx/pvrsgx_core.c b/drm/powervr_sgx/pvrsgx_core.c
+index 45ca2ace..edbf40ee 100644
+--- a/drm/powervr_sgx/pvrsgx_core.c
++++ b/drm/powervr_sgx/pvrsgx_core.c
+@@ -19,7 +19,7 @@
+ bool pvrsgx_allow_unisolated;
+ module_param_named(allow_unisolated, pvrsgx_allow_unisolated, bool, 0444);
+ MODULE_PARM_DESC(allow_unisolated,
+-		 "Run a single-context core (SGX530), where clients can reach the firmware and each other's commands (default off)");
++		 "Run a single-context core (SGX530/SGX540), where clients can reach the firmware and each other's commands (default off)");
+ 
+ static const struct pvrsgx_core_regs sgx545_regs = {
+ 	.core_id = SGX_CR_CORE_ID,
+@@ -161,6 +161,70 @@ static const struct pvrsgx_heap_layout sgx530_heaps = {
+ 	.usse_window_log2 = 15,
+ };
+ 
++/*
++ * Init script part 2 for SGX540 rev 130 (ATS3605): same core regs as SGX530,
++ * plus MNE_CR_CTRL (0x0d00) = MNE_CR_CTRL_BYPASS_ALL_MASK (0x0400, mnemedefs.h).
++ * shortcut: bypasses MNE SLC for all pages until ukernel implements
++ * MNE_CR_CTRL_INVAL and CPU-visible client BOs carry SGX_MMU_PTE_CACHECONSISTENT.
++ */
++static const struct pvrsgx_core_init_reg sgx540_init_regs[] = {
++	{ SGX_CR_EVENT_HOST_ENABLE, SGX_CR_EVENT_STATUS_SW_EVENT },
++	{ SGX_CR_EVENT_HOST_ENABLE2, 0 },
++	{ 0x0a74, 0x2083f0 },
++	{ 0x0d00, 0x00000400 },
++	{ 0x04e8, 0x00000100 }, /* EUR_CR_ISP_DEPTHSORT_FB_ABC_ORDER_MASK */
++	{ 0x0804, 0x0000ffff }, /* EUR_CR_CACHE_CTRL PARTDM0..3 */
++	{ 0x0a00, 0x0007c000 }, /* EUR_CR_USE_CTRL INSTLIMIT=31 */
++	{ 0x0abc, 0x00000040 }, /* EUR_CR_PDS DOUT_TIMEOUT_DISABLE, ATTRIBUTE_CHUNK_START=0 */
++	{ 0x0b30, 0x00000100 }, /* EUR_CR_USE_MOE CFASEL=1 */
++	/* Render-Type-0 (host-tiled 3D) defaults: pixel center, OGL fill, stencil disabled. */
++	{ 0x0250, 0x88 },
++	{ 0x0418, 1 },
++	{ 0x048c, BIT(31) },
++	{ 0x0490, BIT(31) },
++};
++
++/* SGX540 rev 130 (Actions ATS3605 / XGB35), from sgx540defs.h and HW probes. */
++static const struct pvrsgx_core_regs sgx540_regs = {
++	.core_id = 0x0020,
++	.core_revision = 0x0024,
++	.clkgatectl_units = GENMASK(19, 0),
++	.clkgatectl_dpm = GENMASK(11, 10),
++	.clkgatectl_extra = BIT(28),
++	.clkgatectl2 = SGX_CR_CLKGATECTL2,
++	.clkgatectl2_units = GENMASK(21, 0),
++	.clkgatestatus = SGX_CR_CLKGATESTATUS,
++	.clkgatestatus_dpm = SGX_CR_CLKGATESTATUS_DPM_CLKS,
++	.clkgatectlovr = 0x000c,
++	.pds_inv3 = 0x0adc,
++	.soft_reset_bif = BIT(0),
++	.soft_reset_cores = GENMASK(17, 1),
++	.event_kick2 = 0x0ac0,
++	.event_kick2_now = BIT(0),
++	.use_code_base0 = SGX_CR_USE_CODE_BASE_0,
++	.pds_exec_base = SGX_CR_PDS_EXEC_BASE,
++	.pds_pc_base = 0x0b2c,
++	.bif_int_stat_fault_req = GENMASK(13, 0),
++	.bif_int_stat_fault_type = BIT(14),
++	.bif_fault_addr = GENMASK(27, 12),
++	.use_code_base_dm_shift = 24,
++	.use_code_base_addr_shift = 8,
++	.event_pds_enable = SGX545_CR_EVENT_PDS_ENABLE,
++	/*
++	 * Mask EVENT_TIMER (b29): on single-context SGX540, EDM registers share
++	 * pixel output partition 0, so 1 kHz timer ticks during active 3D
++	 * transfers corrupt state (BIF 0xc002 / TRIG_3D). powervr_sgx uses
++	 * drm_sched timeouts instead of the DDK's 30 ms EDM watchdog.
++	 */
++	.event_pds_enable_all = SGX545_CR_EVENT_PDS_ENABLE_ALL & ~BIT(29),
++	.event_pds_base = SGX545_CR_EVENT_PDS_BASE,
++	.event_pds_data0 = SGX545_CR_EVENT_PDS_DATA0,
++	.event_pds_data1 = SGX545_CR_EVENT_PDS_DATA1,
++	.event_pds_info = (8 << 13) | (3 << 11) | BIT(10) | BIT(0),
++	.edm_task_reg0 = SGX545_CR_EDM_TASK_REG0,
++	.edm_task_reg1 = SGX545_CR_EDM_TASK_REG1,
++};
++
+ static const struct pvrsgx_core_family families[] = {
+ 	{
+ 		.name = "SGX545",
+@@ -220,6 +284,31 @@ static const struct pvrsgx_core_family families[] = {
+ 		.init_regs = sgx530_init_regs,
+ 		.num_init_regs = ARRAY_SIZE(sgx530_init_regs),
+ 	},
++	{
++		.name = "SGX540",
++		.core = 540,
++		.core_id = 0x01140000,
++		.regs = &sgx540_regs,
++		.features = PVRSGX_FEATURE_MULTI_EVENT_KICK |
++			    PVRSGX_FEATURE_PDS_DATA_INTERLEAVE_2DWORDS |
++			    PVRSGX_FEATURE_DOUTU_OFFSET_BYTES |
++			    PVRSGX_FEATURE_PDS_EVENT_OFFSET |
++			    PVRSGX_FEATURE_IMPORT_DMA_SYNC,
++		.quirks = PVRSGX_QUIRK_CLKGATE_ON,
++		.isa = PVRSGX_ISA_SGX545,
++		.num_dir_lists = 1,
++		.va_bits = 28,
++		.heaps = &sgx530_heaps,
++		.job_timeout_ms = 500,
++		.tile_w_log2 = 4,
++		.screen_y_shift = 12,
++		.te_aa = 0,
++		.vdm_ctl = 0x1a2,
++		.pixel_event_cfg = 0x00004cfe,
++		.cmds = &pvrsgx_cmd_core_sgx530,
++		.init_regs = sgx540_init_regs,
++		.num_init_regs = ARRAY_SIZE(sgx540_init_regs),
++	},
+ };
+ 
+ static const struct pvrsgx_core_info cores[] = {
+@@ -264,10 +353,18 @@ static const struct pvrsgx_core_info cores[] = {
+ 		.clock_hz = 200000000,
+ 		.fw_name = "powervr_sgx/sgx530_ukernel.bin",
+ 	},
++	{
++		.family = &families[2],
++		.name = "Actions ATS3605 (SGX540 1.3.0)",
++		.core_rev = 0x00010300,
++		.clock_hz = 360000000,
++		.fw_name = "powervr_sgx/sgx540_ukernel.bin",
++	},
+ };
+ 
+ MODULE_FIRMWARE("powervr_sgx/sgx545_ukernel.bin");
+ MODULE_FIRMWARE("powervr_sgx/sgx530_ukernel.bin");
++MODULE_FIRMWARE("powervr_sgx/sgx540_ukernel.bin");
+ 
+ /*
+  * Without EDM_VERTEX_PDSADDR_FULL_RANGE, a heap the EDM runs PDS code from
+diff --git a/drm/powervr_sgx/pvrsgx_core.h b/drm/powervr_sgx/pvrsgx_core.h
+index a050a57c..1f893303 100644
+--- a/drm/powervr_sgx/pvrsgx_core.h
++++ b/drm/powervr_sgx/pvrsgx_core.h
+@@ -50,6 +50,8 @@ struct pvrsgx_cmd_core;
+  * count's start at reset) is never taken: the count skips 0.
+  */
+ #define PVRSGX_QUIRK_KICKER_SKIP_ZERO		BIT(1)
++/* Force unit clocks on rather than auto-gating (SGX540 bring-up). */
++#define PVRSGX_QUIRK_CLKGATE_ON			BIT(2)
+ 
+ /* The USSE instruction set, for the shader validator's tables. */
+ enum pvrsgx_isa {
+@@ -141,6 +143,7 @@ struct pvrsgx_core_regs {
+ 	u32 core_revision;
+ 	u32 clkgatectl_units;		/* every gating field of CLKGATECTL */
+ 	u32 clkgatectl_dpm;		/* CLKGATECTL's DPM field */
++	u32 clkgatectl_extra;		/* extra non-2-bit CLKGATECTL bits (SGX540 SYSTEM_CLKG) */
+ 	u32 clkgatectl2;
+ 	u32 clkgatectl2_units;
+ 	u32 clkgatestatus;
+@@ -169,6 +172,7 @@ struct pvrsgx_core_regs {
+ 	u32 event_pds_base;
+ 	u32 event_pds_data0;
+ 	u32 event_pds_data1;
++	u32 event_pds_info;		/* EVENT_PDS_DATA1 value, or 0 for default (6) */
+ 	u32 edm_task_reg0;
+ 	u32 edm_task_reg1;
+ };
+diff --git a/drm/powervr_sgx/pvrsgx_device.c b/drm/powervr_sgx/pvrsgx_device.c
+index 3d0a21c7..1fbc73ca 100644
+--- a/drm/powervr_sgx/pvrsgx_device.c
++++ b/drm/powervr_sgx/pvrsgx_device.c
+@@ -25,6 +25,7 @@
+ #include "pvrsgx_kobj.h"
+ #include "pvrsgx_mmu.h"
+ #include "pvrsgx_render.h"
++#include "pvrsgx_sgx540_probe.h"
+ 
+ int pvrsgx_poll(struct pvrsgx_device *sdev, const u32 *addr, u32 mask, u32 val,
+ 		unsigned int timeout_us)
+@@ -314,8 +315,10 @@ static int identify(struct pvrsgx_device *sdev)
+ 
+ 	if (!pvrsgx_core_family_usable(sdev->family)) {
+ 		drm_info(&sdev->base,
+-			 "%s core id 0x%08x revision 0x%08x: this driver can't run an %s yet; not touching it further\n",
+-			 sdev->family->name, sdev->core_id, sdev->core_rev, sdev->family->name);
++			 "%s core id 0x%08x revision 0x%08x: render support unavailable\n",
++			 sdev->family->name, sdev->core_id, sdev->core_rev);
++		if (sdev->family->core == 540)
++			pvrsgx_sgx540_edm_probe(sdev);
+ 		return -ENODEV;
+ 	}
+ 	if (pvrsgx_core_single_context(sdev->family)) {
+diff --git a/drm/powervr_sgx/pvrsgx_fw.c b/drm/powervr_sgx/pvrsgx_fw.c
+index b4b6d9ba..509174d3 100644
+--- a/drm/powervr_sgx/pvrsgx_fw.c
++++ b/drm/powervr_sgx/pvrsgx_fw.c
+@@ -413,7 +413,8 @@ static int pdtable_init(struct pvrsgx_device *sdev)
+ 		return 0;
+ 	err = pvrsgx_kmem_alloc(sdev, &f->pdtable,
+ 				pvrsgx_heaps(sdev)->kernel_code.base + PDTABLE_OFFSET,
+-				SGX_MMU_PAGE_SIZE, SGX_MMU_PTE_READONLY, 0);
++				SGX_MMU_PAGE_SIZE,
++				SGX_MMU_PTE_READONLY | SGX_MMU_PTE_CACHECONSISTENT, 0);
+ 	if (err)
+ 		return err;
+ 	memset32(f->pdtable.cpu, pvrsgx_mmu_pd_addr(sdev->kernel_mmu), PDTABLE_SLOTS);
+@@ -662,7 +663,7 @@ static int init_script_part2(struct pvrsgx_device *sdev)
+ 		       probe_530(sdev, probe_edm_info) ? probe_edm_info : 0x00013d01);
+ 	} else {
+ 		sgx_wr(sdev, cr->event_pds_data0, 1);
+-		sgx_wr(sdev, cr->event_pds_data1, 6);
++		sgx_wr(sdev, cr->event_pds_data1, cr->event_pds_info ?: 6);
+ 	}
+ 	/* Before the events are enabled, so a wrong guess starts nothing. */
+ 	err = check_event_pds(sdev);
+@@ -749,11 +750,16 @@ int pvrsgx_fw_start(struct pvrsgx_device *sdev)
+ 	sdev->fw.cache_control |= PVRSGX_CC_INVAL_BIF_PD;
+ 	mutex_unlock(&sdev->ccb_lock);
+ 
+-	/* Every unit's clock gated automatically, but the DPM's: it stays on. */
+-	sgx_wr(sdev, SGX_CR_CLKGATECTL, probe_530(sdev, probe_clkgate) ? probe_clkgate :
+-	       (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
+-	       field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON));
+-	sgx_wr_opt(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
++	/* Every unit's clock gated automatically (or forced on where quirked); DPM stays on. */
++	{
++		u32 clkg_mode = (sdev->family->quirks & PVRSGX_QUIRK_CLKGATE_ON) ?
++				SGX_CLKG_ON : SGX_CLKG_AUTO;
++
++		sgx_wr(sdev, SGX_CR_CLKGATECTL, probe_530(sdev, probe_clkgate) ? probe_clkgate :
++		       ((SGX_CLKG_ALL(cr->clkgatectl_units, clkg_mode) & ~cr->clkgatectl_dpm) |
++			field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON) | cr->clkgatectl_extra));
++		sgx_wr_opt(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, clkg_mode));
++	}
+ 	sgx_wr(sdev, cr->event_pds_enable, 0);
+ 	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+ 
+@@ -864,8 +870,17 @@ void pvrsgx_fw_stop(struct pvrsgx_device *sdev)
+ 		}
+ 		if (pvrsgx_ccb_send(sdev, PVRSGX_KCMD_POWER, data, NULL) ||
+ 		    pvrsgx_poll(sdev, &hc[HOSTCTL_POWER_STATUS], HOSTCTL_POWMAN_POWEROFF_COMPLETE,
+-				HOSTCTL_POWMAN_POWEROFF_COMPLETE, 500000))
++				HOSTCTL_POWMAN_POWEROFF_COMPLETE, 500000)) {
+ 			drm_warn(&sdev->base, "microkernel did not power off\n");
++			if (sdev->family->core == 540) {
++				const u32 *cc = sdev->fw.cpu[PVRSGX_FW_CCBCTL];
++
++				drm_info(&sdev->base, "XGB35_STOP_K2 eb=0x%x ea=0x%x pwr=0x%x ev=0x%x cro=0x%x\n",
++					 sgx_rd(sdev, 0x0d00), READ_ONCE(cc[0]),
++					 READ_ONCE(hc[HOSTCTL_POWER_STATUS]),
++					 sgx_rd(sdev, SGX_CR_BIF_INT_STAT), READ_ONCE(cc[1]));
++			}
++		}
+ 		/* Wait for the clocks to gate; the DPM's stays on. */
+ 		for (int i = 0; i < 500; i++) {
+ 			if (!(sgx_rd(sdev, cr->clkgatestatus) & ~cr->clkgatestatus_dpm))
+diff --git a/drm/powervr_sgx/pvrsgx_job.c b/drm/powervr_sgx/pvrsgx_job.c
+index 5d685734..a8422327 100644
+--- a/drm/powervr_sgx/pvrsgx_job.c
++++ b/drm/powervr_sgx/pvrsgx_job.c
+@@ -1285,6 +1285,12 @@ int pvrsgx_ioctl_submit_jobs(struct drm_device *drm, void *data, struct drm_file
+ 		ja[i].done = dma_fence_get(&job->base.s_fence->finished);
+ 	}
+ 
++	/*
++	 * Drain CPU write-combined buffers (e.g. client pb/pds rings) on the
++	 * submitting CPU before another CPU kicks the GPU.
++	 */
++	wmb();
++
+ 	for (u32 i = 0; i < n; i++) {
+ 		struct pvrsgx_job *job = ja[i].job;
+ 		struct dma_fence *done = ja[i].done;
+diff --git a/drm/powervr_sgx/pvrsgx_of.c b/drm/powervr_sgx/pvrsgx_of.c
+index 65636b58..edc1e823 100644
+--- a/drm/powervr_sgx/pvrsgx_of.c
++++ b/drm/powervr_sgx/pvrsgx_of.c
+@@ -34,10 +34,11 @@ MODULE_PARM_DESC(probe_kdata_base, "Bring-up (SGX530): kernel data heap base, 64
+ 
+ static void probe_heaps(struct pvrsgx_device *sdev)
+ {
+-	const struct pvrsgx_va_range *kd = &sdev->family->heaps->kernel_data;
++	const struct pvrsgx_va_range *kd;
+ 
+ 	if (!probe_kdata_base || sdev->family->core != 530)
+ 		return;
++	kd = &sdev->family->heaps->kernel_data;
+ 	if (probe_kdata_base & (SZ_64K - 1) || probe_kdata_base < kd->base ||
+ 	    probe_kdata_base + SZ_1M > kd->end) {
+ 		dev_warn(sdev->base.dev, "probe: kernel data base 0x%08x refused\n",
+@@ -100,7 +101,10 @@ static int pvrsgx_of_probe(struct platform_device *pdev)
+ 	if (err)
+ 		return err;
+ 	err = pvrsgx_probe_common(sdev);
+-	pm_runtime_put(dev->parent);
++	if (sdev->family && sdev->family->core == 540 && err == -ENODEV)
++		pm_runtime_put_sync_suspend(dev->parent);
++	else
++		pm_runtime_put(dev->parent);
+ 	return err;
+ }
+ 
+@@ -116,6 +120,7 @@ static void pvrsgx_of_shutdown(struct platform_device *pdev)
+ 
+ static const struct of_device_id pvrsgx_of_ids[] = {
+ 	{ .compatible = "img,powervr-sgx530", .data = (void *)530 },
++	{ .compatible = "openatm,xgb35-sgx540", .data = (void *)540 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, pvrsgx_of_ids);
+diff --git a/drm/powervr_sgx/pvrsgx_render.c b/drm/powervr_sgx/pvrsgx_render.c
+index a4e9d08f..93f26704 100644
+--- a/drm/powervr_sgx/pvrsgx_render.c
++++ b/drm/powervr_sgx/pvrsgx_render.c
+@@ -939,6 +939,18 @@ int pvrsgx_render_job_build(struct pvrsgx_job *job, u32 k, u32 data[6])
+ 		rd->region_headers = rgn_this;
+ 		rd->region_headers_next = rgn_next;
+ 		rd->zls_ctl = x545->zls_control ? x545->zls_control | (s->n.zls_xt - 1) << 3 : 0;
++		if (fam->core_id == 0x01140000 && x545->zls_control) {
++			/* SGX540 ISP_ZLSCTL uses 16x16 tiles and an extent at bit 8.
++			 * Keep external D32F and separate S8 in tiled order.
++			 */
++			u32 zls = BIT(23) | (s->n.zls_xt - 1) << 8 | BIT(6) | BIT(3) | BIT(0);
++
++			if (in->depth_addr)
++				zls |= BIT(4) | (x545->zls_control & BIT(1) ? BIT(2) : 0);
++			if (in->stencil_addr)
++				zls |= BIT(7) | (x545->zls_control & BIT(13) ? BIT(1) : 0);
++			rd->zls_ctl = zls;
++		}
+ 		rd->depth[0] = in->depth_addr ? (u32)in->depth_addr - zls_base : 0;
+ 		rd->depth[1] = rd->depth[0];
+ 		rd->stencil[0] = BIT(31) |
+diff --git a/drm/powervr_sgx/pvrsgx_sgx540_probe.c b/drm/powervr_sgx/pvrsgx_sgx540_probe.c
+new file mode 100644
+index 00000000..21bf2e23
+--- /dev/null
++++ b/drm/powervr_sgx/pvrsgx_sgx540_probe.c
+@@ -0,0 +1,949 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <drm/drm_print.h>
++#include <linux/atomic.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/ktime.h>
++#include <linux/property.h>
++
++#include "pvrsgx_device.h"
++#include "pvrsgx_mmu.h"
++#include "pvrsgx_pds.h"
++#include "pvrsgx_sgx540_probe.h"
++
++/* Register map and launch hypotheses in docs/porting/cores/sgx540-xgb35.md. */
++#define SGX540_CLKGATECTL2 0x0004
++#define SGX540_CLK_ENGINES_ON 0x10055555
++#define SGX540_CLK_USE_ON 0x00155555
++#define SGX540_BIF_DIRECTORY 0x0c84
++#define SGX540_BIF_STATUS 0x0c04
++#define SGX540_BIF_ADDRESS 0x0c08
++#define SGX540_BIF_CONTROL 0x0c00
++#define SGX540_BIF_INVALIDATE BIT(3)
++#define SGX540_RESET_ENGINES GENMASK(17, 0)
++#define SGX540_CODE_BASE15 (0x0a0c + 15 * 4)
++#define SGX540_PDS_EXEC_BASE 0x0ab8
++#define SGX540_EVENT_EXEC 0x0a68
++#define SGX540_EVENT_DATA 0x0a6c
++#define SGX540_EVENT_INFO 0x0a70
++#define SGX540_EVENT_ENABLE 0x0a58
++#define SGX540_EVENT_KICKER 0x0ac4
++#define SGX540_EVENT_KICK2 0x0ac0
++#define SGX540_EVENT_TIMER 0x0acc
++#define SGX540_SOFTWARE_EVENT BIT(14)
++#define SGX540_ISP_START 0x0428
++#define SGX540_ISP_MULTISAMPLE 0x04c8
++#define SGX540_ISP_STREAM_STATUS 0x04e0
++#define SGX540_ISP_STATUS 0x04e4
++#define SGX540_ISP_EDGE_SIGNATURE 0x04d0
++#define SGX540_PBE_STATUS 0x04ec
++#define SGX540_PBE_SIGNATURE 0x0308
++#define SGX540_PBE_END_RENDER BIT(18)
++
++#define CLEAR_VA 0x02000000
++#define CLEAR_PRIMARY 0x100
++#define CLEAR_SECONDARY 0x140
++#define CLEAR_EVENT 0x180
++#define CLEAR_EVENT_DATA_WORDS 8
++#define CLEAR_EVENT_INSTRUCTIONS 10
++#define CLEAR_BG 0x400
++#define CLEAR_SHADER 0x800
++#define CLEAR_EOT_SHADER 0x900
++#define CLEAR_PTOFF_SHADER 0xa00
++#define CLEAR_PIXELS 0x1104
++#define CLEAR_WORDS 64
++#define CLEAR_COLOR 0xff3496c2
++#define CLEAR_FENCE 0x5400c1ea
++#define CLEAR_RECEIPT 0xb406d940
++#define CLEAR_TAG 0x43525847
++#define TRIANGLE_PRIMARY 0x200
++#define TRIANGLE_SHADER 0xb00
++#define TRIANGLE_SECONDARY_SHADER 0xe00
++#define TRIANGLE_REGION 0xc00
++#define TRIANGLE_STREAM 0xc40
++#define TRIANGLE_DEPTH_SEED 0xd00
++#define TRIANGLE_FG_OBJECT 0xd80
++#define TRIANGLE_COLOR 0xffce6351
++#define TRIANGLE_BG_MARKER 0x1210
++#define TRIANGLE_FG_MARKER 0x1214
++#define TRIANGLE_SECONDARY_MARKER 0x1218
++#define TRIANGLE_RECEIPT_STRIDE 0x50
++#define TEXTURE_SOURCE 0x1400
++#define TEXTURE_MARKER 0x54455831
++#define TEXTURE_READBACK 0xb406dc20
++#define BENCH_RECEIPT 0xb406de00
++#define BENCH_TAG 0x38485347
++#define BENCH_WARMUP 64
++#define BENCH_FRAMES 1024
++#define BENCH_BATCHES 7
++#define SGX540_EVENT_INFO_32T ((8 << 13) | (3 << 11) | BIT(10) | BIT(0))
++#define UKFACTS_RECEIPT 0xb406df20
++#define UKFACTS_TAG 0x554b4631
++#define UKFACTS_WORDS 25
++
++static_assert(CLEAR_EVENT + (CLEAR_EVENT_DATA_WORDS + CLEAR_EVENT_INSTRUCTIONS) * sizeof(u32) <=
++	      TRIANGLE_PRIMARY);
++static_assert(CLEAR_PRIMARY + (12 + 4) * sizeof(u32) <= CLEAR_SECONDARY);
++
++enum isp_probe {
++	ISP_CLEAR,
++	ISP_MARKED_CLEAR,
++	ISP_FOREGROUND_CONTROL,
++	ISP_SINGLE_PRIMITIVE,
++	ISP_DEPTH_NEAR,
++	ISP_DEPTH_EQUAL,
++	ISP_DEPTH_FAR,
++	ISP_TEXTURE,
++	ISP_TEXTURE_AFFINE,
++	ISP_TEXTURE_ROW_BANDS,
++	ISP_BENCHMARK,
++};
++
++#define EDM_PAGE 0x01000000
++#define EDM_CODE 0x100
++#define EDM_REPLY 0x304
++#define EDM_KICKER 0x400
++#define EDM_GUARD_BEFORE 0x11223344
++#define EDM_GUARD_AFTER 0x55667788
++#define EDM_MEMORY_MARKER 0x54000130
++#define XGB35_SRAM_EDM_SNAPSHOT 0xb406d8cc
++#define XGB35_SRAM_EDM_SNAPSHOT_SIZE 0x74
++#define EDM_WINDOW_START 0x2f0
++#define EDM_WINDOW_WORDS 16
++
++/* SGX540 st.a.d with zero immediate writes one word above its base. */
++/* Assembled from ports/xgb35/sgx540-edm.use. */
++static const u32 edm_code[] = {
++	0x000005c3, 0xfc200000,
++	0x20014033, 0xfe290000,
++	0x00200300, 0xfc200080,
++	0x00000130, 0xfc215000,
++	0x80004000, 0xf00a0000,
++	0x00000000, 0xf8200000,
++	0x00000000, 0xf9200000,
++	0x000005c4, 0xfc200000,
++	0x20014033, 0xfe290000,
++	0x00000000, 0xf8040140,
++};
++
++static void reset_engines(struct pvrsgx_device *sdev, u32 mask)
++{
++	sgx_wr(sdev, SGX_CR_SOFT_RESET, mask);
++	sgx_rd(sdev, SGX_CR_SOFT_RESET);
++	udelay(2);
++}
++
++static void record_stage(void __iomem *sram, u32 stage)
++{
++	writel(stage, sram);
++	readl(sram);
++}
++
++static void init_engines(struct pvrsgx_device *sdev, void __iomem *sram)
++{
++	record_stage(sram, 3);
++	/* Keep the PDS, USE pipes and system interface clocked during bring-up. */
++	sgx_wr(sdev, SGX_CR_CLKGATECTL, SGX540_CLK_ENGINES_ON);
++	sgx_wr(sdev, SGX540_CLKGATECTL2, SGX540_CLK_USE_ON);
++	reset_engines(sdev, SGX540_RESET_ENGINES);
++	sgx_wr(sdev, SGX540_BIF_DIRECTORY, pvrsgx_mmu_pd_addr(sdev->kernel_mmu));
++	record_stage(sram, 4);
++	reset_engines(sdev, SGX540_RESET_ENGINES & ~BIT(0));
++	sgx_wr(sdev, SGX540_BIF_CONTROL, SGX540_BIF_INVALIDATE);
++	sgx_wr(sdev, SGX540_BIF_CONTROL, 0);
++	reset_engines(sdev, 0);
++}
++
++static void clear_limm(u32 *out, u32 reg, u32 value)
++{
++	out[0] = (reg << 21) | (value & 0x1fffff);
++	out[1] = 0xfc200000 | ((value >> 21 & 0x1f) << 4) | ((value >> 26) << 12);
++}
++
++static void clear_shader(u32 *code)
++{
++	clear_limm(code, 1, CLEAR_VA + CLEAR_PIXELS - sizeof(u32));
++	clear_limm(code + 2, 0, CLEAR_COLOR);
++	code += 4;
++	for (unsigned int i = 0; i < CLEAR_WORDS; i++) {
++		/* st.a.d r1, #i, r0, cache bypass; SGX540 offsets are one-based. */
++		*code++ = 0x80004000 | (i << 7);
++		*code++ = 0xf00a0000;
++	}
++	*code++ = 0;
++	*code++ = 0xf8200000; /* idf */
++	*code++ = 0;
++	*code++ = 0xf9200000; /* wdf */
++	clear_limm(code, 0, CLEAR_FENCE);
++	code += 2;
++	*code++ = 0x80004000 | ((CLEAR_WORDS + 1) << 7);
++	*code++ = 0xf00a0000;
++	*code++ = 0;
++	*code++ = 0xf8200000;
++	*code++ = 0;
++	*code++ = 0xf9200000;
++	*code++ = 0;
++	*code = 0xf8040140; /* nop.end */
++}
++
++/* Assembled from ports/xgb35/sgx540-pbe-clear.use. */
++static const u32 pbe_code[] = {
++	0x001496c2, 0xfca7f191, 0, 0xf8000140,
++	0, 0xf8348000, 0, 0xf8000140,
++	0x00201204, 0xfc200100, 0x0000c1ea, 0xfc215000,
++	0x80004000, 0xf00a0000, 0, 0xf8200000, 0, 0xf9200000,
++	0, 0xfc200000, 0x00207007, 0xfc200000,
++	0x00408000, 0xfc200000, 0x00601104, 0xfc200100,
++	0x00800003, 0xfc200000, 0x04200084, 0xfb200000,
++	0x01208184, 0xfb240040, 0, 0xf8000140,
++	0x000e6351, 0xfca7f1e1, 0, 0xf8000140,
++};
++
++static void pbe_programs(u32 *words)
++{
++	struct pvrsgx_pds event = { .w = words + CLEAR_EVENT / 4, .data = CLEAR_EVENT_DATA_WORDS };
++	u32 *code = event.w + event.data;
++
++	memcpy(words + CLEAR_SHADER / 4, pbe_code, 4 * sizeof(u32));
++	memcpy(words + CLEAR_PTOFF_SHADER / 4, pbe_code + 4, 4 * sizeof(u32));
++	memcpy(words + CLEAR_EOT_SHADER / 4, pbe_code + 8, 26 * sizeof(u32));
++	pvrsgx_pds_ds(&event, PDS_D0(0), 2);
++	pvrsgx_pds_ds(&event, PDS_D0(2), 1);
++	pvrsgx_pds_ds(&event, PDS_D0(3), 5 << 27);
++	pvrsgx_pds_ds(&event, PDS_D1(1), BIT(28) | BIT(27));
++	pvrsgx_pds_ds(&event, PDS_D1(2), BIT(3));
++	pvrsgx_pds_ds(&event, PDS_D1(3), BIT(1));
++	code[0] = 0xcf820870; /* and ds1[48], ir1, ds1[2] */
++	code[1] = 0x8700c100; /* tstz p0, ds1[48] */
++	code[2] = 0x90000005; /* bra p0, check end of tile */
++	event.pc = 3;
++	pvrsgx_pds_movs(&event, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
++	pvrsgx_pds_halt(&event);
++	code[5] = 0xcf820c70; /* and ds1[48], ir1, ds1[3] */
++	code[6] = 0x8700c100;
++	code[7] = 0x90000000 | (CLEAR_EVENT_INSTRUCTIONS - 1); /* bra p0, halt */
++	event.pc = CLEAR_EVENT_INSTRUCTIONS - 2;
++	pvrsgx_pds_movs(&event, PDS_DOUTU, PDS_D0(2), PDS_D0(3), PDS_D1(1), PDS_D0(2));
++	pvrsgx_pds_halt(&event);
++}
++
++static void mark_shader(u32 *out, u32 offset, u32 value)
++{
++	clear_limm(out, 1, CLEAR_VA + offset - sizeof(u32));
++	clear_limm(out + 2, 0, value);
++	out[4] = 0x80004000; /* st.a.d r1, #0, r0 with cache bypass */
++	out[5] = 0xf00a0000;
++	out[6] = 0;
++	out[7] = 0xf8200000; /* idf */
++	out[8] = 0;
++	out[9] = 0xf9200000; /* wdf */
++}
++
++static const u32 texture_colors[] = { 0xff222222, 0xff666666, 0xffaaaaaa, 0xffeeeeee };
++
++static void texture_program(u32 *words, u32 *bg, enum isp_probe mode)
++{
++	struct pvrsgx_pds primary = { .w = words + CLEAR_PRIMARY / 4, .data = 12 };
++	u32 *code = primary.w + primary.data;
++	u32 *shader = words + CLEAR_SHADER / 4;
++	u32 *texels = words + TEXTURE_SOURCE / 4;
++	u32 issue = 0x0c00f900;
++
++	pvrsgx_pds_ds(&primary, PDS_D0(0), BIT(24) | BIT(20)); /* Wait for the texture. */
++	pvrsgx_pds_ds(&primary, PDS_D0(1), 4);
++	pvrsgx_pds_ds(&primary, PDS_D0(2), 0x041e0090); /* Nearest, clamp, base level. */
++	pvrsgx_pds_ds(&primary, PDS_D0(3), 0x0c030003); /* Twiddled U8888, 8x8. */
++	if (mode == ISP_TEXTURE_AFFINE)
++		issue &= ~BIT(8); /* Use UV directly, without projection by reciprocal W. */
++	pvrsgx_pds_ds(&primary, PDS_D1(1), issue); /* UV set 0, last issue. */
++	pvrsgx_pds_ds(&primary, PDS_D1(2), CLEAR_VA + TEXTURE_SOURCE);
++	pvrsgx_pds_movs(&primary, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
++	code[primary.pc++] = 0x070418a2; /* DOUTI ds1[1] */
++	code[primary.pc++] = 0x07042364; /* DOUTT ds0[2], ds0[3], ds1[2] */
++	pvrsgx_pds_halt(&primary);
++	mark_shader(shader, TRIANGLE_BG_MARKER, TEXTURE_MARKER);
++	shader[10] = 0xa0000000; /* or o0, pa0, pa0 [skipinv end] */
++	shader[11] = 0x50841009;
++	shader[12] = 0;
++	shader[13] = 0xf8000140;
++
++	bg[2] = (3 << 26) | (CLEAR_PRIMARY >> 4);
++	bg[3] = 0;
++	bg[4] = 0;
++	bg[5] = bg[8] = 0x3f800000;
++	bg[6] = 0;
++	bg[7] = 0;
++	bg[9] = 2;
++	bg[10] = 0;
++	bg[11] = 0x40004000;
++	bg[13] = 0x40804000;
++	bg[15] = 0x40004080;
++	bg[12] = bg[14] = bg[16] = 0x3f800000;
++	/* On a twiddled 8x8 texture each 4x4 quadrant is contiguous, Y bit first. */
++	for (unsigned int i = 0; i < CLEAR_WORDS; i++) {
++		unsigned int quadrant = i / 16;
++
++		texels[i] = texture_colors[mode == ISP_TEXTURE_ROW_BANDS ? (quadrant & 1) * 3 : quadrant];
++	}
++}
++
++static void triangle_programs(u32 *words)
++{
++	struct pvrsgx_pds primary = { .w = words + TRIANGLE_PRIMARY / 4, .data = 4 };
++
++	pvrsgx_pds_ds(&primary, PDS_D0(0), BIT(24) | 3);
++	pvrsgx_pds_movs(&primary, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
++	pvrsgx_pds_halt(&primary);
++	mark_shader(words + TRIANGLE_SHADER / 4, TRIANGLE_FG_MARKER, TRIANGLE_COLOR);
++	memcpy(words + TRIANGLE_SHADER / 4 + 10, pbe_code + 34, 4 * sizeof(u32));
++}
++
++static void triangle_region(u32 *words, const u32 *bg, enum isp_probe mode)
++{
++	u32 *region = words + TRIANGLE_REGION / 4;
++	u32 *stream = words + TRIANGLE_STREAM / 4;
++	u32 *triangle = words + TRIANGLE_FG_OBJECT / 4;
++	u32 *isp = triangle + 6;
++	/* Per-vertex 1/w, ISP A and B, indices, vertex format, then positions and Z. */
++	static const u32 primitive[] = {
++		0x3f800000, 0x3f800000, 0x3f800000,
++		0x01d00200, 0x000000f0, 0x46124612, 0x41, 0x40000000,
++		0x40804000, 0x3f000000, 0x40004080, 0x3f000000, 0x40004000, 0x3f000000,
++	};
++	static const u32 depth[] = { 0x3e800000, 0x3f000000, 0x3f400000 }; /* 0.25, 0.5, 0.75 */
++
++	memcpy(triangle, bg, 3 * sizeof(u32));
++	triangle[2] = BIT(26) | (TRIANGLE_PRIMARY >> 4);
++	memcpy(triangle + 3, primitive, sizeof(primitive));
++	if (mode == ISP_BENCHMARK) {
++		/* 7.75px legs put pixel centers off the diagonal in both benchmark paths. */
++		isp[5] = 0x407c4000;
++		isp[7] = 0x4000407c;
++	} else if (mode >= ISP_DEPTH_NEAR) {
++		u32 *seed = words + TRIANGLE_DEPTH_SEED / 4;
++
++		memcpy(seed, bg, 3 * sizeof(u32));
++		memcpy(seed + 3, primitive, sizeof(primitive));
++		seed[6] &= ~BIT(20); /* Depth write enabled, compare always. */
++		seed[11] = 0x41004000;
++		seed[13] = 0x40004100;
++		isp[0] = (isp[0] & ~GENMASK(24, 22)) | BIT(22); /* Compare less. */
++		isp[6] = isp[8] = isp[10] = depth[mode - ISP_DEPTH_NEAR];
++		stream[0] = 0x44a8ffff;
++		stream[1] = TRIANGLE_DEPTH_SEED / 4 + 6;
++		stream += 2;
++	}
++
++	/* A single region for tile (0,0). */
++	region[0] = BIT(31) | BIT(28);
++	region[1] = TRIANGLE_STREAM;
++	stream[0] = 0x44a8ffff;
++	stream[1] = isp - words;
++	stream[2] = 0xc0000000;
++}
++
++static void bench_clock_snapshot(void __iomem *record, void __iomem *cmu)
++{
++	writel(readl(cmu), record);
++	writel(readl(cmu + 8), record + 4);
++	writel(readl(cmu + 0x1c), record + 8);
++	writel(readl(cmu + 0x48), record + 12);
++}
++
++static void benchmark_triangle(struct pvrsgx_device *sdev, u32 *pixels, bool ready)
++{
++	void __iomem *record = ioremap(BENCH_RECEIPT, 12 * sizeof(u32) + BENCH_BATCHES * sizeof(u64));
++	void __iomem *cmu;
++	u32 status, pixel, frames;
++	u64 start, elapsed;
++
++	if (!record)
++		return;
++	memset_io(record, 0, 12 * sizeof(u32) + BENCH_BATCHES * sizeof(u64));
++	writel(BENCH_FRAMES, record + 4);
++	writel(BENCH_BATCHES, record + 8);
++	if (!ready)
++		goto unmap;
++	cmu = ioremap(0xb0150000, 0x4c);
++	if (!cmu)
++		goto unmap;
++	bench_clock_snapshot(record + 16, cmu);
++	for (unsigned int batch = 0; batch <= BENCH_BATCHES; batch++) {
++		frames = batch ? BENCH_FRAMES : BENCH_WARMUP;
++		start = ktime_get_raw_ns();
++		for (unsigned int frame = 0; frame < frames; frame++) {
++			sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, SGX540_PBE_END_RENDER);
++			WRITE_ONCE(pixels[CLEAR_WORDS - 1], 0);
++			WRITE_ONCE(pixels[CLEAR_WORDS + 1], 0);
++			wmb();
++			sgx_wr(sdev, SGX540_ISP_START, 1);
++			if (read_poll_timeout_atomic(sgx_rd, status, status & SGX540_PBE_END_RENDER,
++						     0, 5000, false, sdev, SGX_CR_EVENT_STATUS) ||
++			    read_poll_timeout_atomic(READ_ONCE, pixel, pixel == CLEAR_COLOR,
++						     0, 5000, false, pixels[CLEAR_WORDS - 1]) ||
++			    READ_ONCE(pixels[CLEAR_WORDS + 1]) != CLEAR_FENCE)
++				goto unmap_cmu;
++		}
++		elapsed = ktime_get_raw_ns() - start;
++		if (batch) {
++			void __iomem *sample = record + 48 + (batch - 1) * sizeof(u64);
++
++			writel(lower_32_bits(elapsed), sample);
++			writel(upper_32_bits(elapsed), sample + 4);
++			writel(batch, record + 12);
++		}
++		cond_resched();
++	}
++	bench_clock_snapshot(record + 32, cmu);
++	writel(BENCH_TAG, record);
++unmap_cmu:
++	iounmap(cmu);
++unmap:
++	iounmap(record);
++}
++
++static void isp_clear(struct pvrsgx_device *sdev, void __iomem *sram, enum isp_probe mode)
++{
++	struct pvrsgx_kmem memory = {};
++	struct pvrsgx_pds primary, secondary, event;
++	void __iomem *result;
++	u32 *words, *bg, *pixels;
++	u32 fence = 0, matched = 0, guards, status, isp, bif, fault, pbe_status, pbe_signature;
++	u32 stream_status = 0, edge_signature;
++	u64 foreground = 0;
++	bool pbe = device_property_read_bool(sdev->base.dev, "openatm,ram-pbe-clear");
++	bool trace = mode != ISP_CLEAR;
++	bool benchmark = mode == ISP_BENCHMARK;
++	bool texture = mode >= ISP_TEXTURE && !benchmark;
++	bool triangle = mode >= ISP_SINGLE_PRIMITIVE && !texture;
++	bool visible = mode == ISP_SINGLE_PRIMITIVE || mode == ISP_DEPTH_NEAR || benchmark;
++	bool foreground_control = mode == ISP_FOREGROUND_CONTROL;
++	u32 slot = trace && !benchmark ? mode - ISP_MARKED_CLEAR : 0;
++
++	result = ioremap(CLEAR_RECEIPT + slot * TRIANGLE_RECEIPT_STRIDE, 18 * sizeof(u32));
++	if (!result)
++		return;
++	writel(0, result);
++	if (pvrsgx_kmem_alloc(sdev, &memory, CLEAR_VA, 2 * PAGE_SIZE, 0, GFP_KERNEL))
++		goto unmap;
++
++	words = memory.cpu;
++	primary = (struct pvrsgx_pds){ .w = words + CLEAR_PRIMARY / 4, .data = 4 };
++	secondary = (struct pvrsgx_pds){ .w = words + CLEAR_SECONDARY / 4, .data = triangle ? 4 : 0 };
++	event = (struct pvrsgx_pds){ .w = words + CLEAR_EVENT / 4, .data = 4 };
++	pvrsgx_pds_ds(&primary, PDS_D0(0), BIT(24));
++	pvrsgx_pds_movs(&primary, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
++	pvrsgx_pds_halt(&primary);
++	if (triangle) {
++		/* SGX540 requires a USE kick even with no secondary attributes. */
++		pvrsgx_pds_ds(&secondary, PDS_D0(0), BIT(24) | 4);
++		pvrsgx_pds_ds(&secondary, PDS_D0(1), (2 << 27) | 4);
++		pvrsgx_pds_movs(&secondary, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
++		mark_shader(words + TRIANGLE_SECONDARY_SHADER / 4, TRIANGLE_SECONDARY_MARKER, CLEAR_TAG);
++		words[TRIANGLE_SECONDARY_SHADER / 4 + 11] = 0xf8040140; /* nop.end */
++	}
++	pvrsgx_pds_halt(&secondary);
++	if (pbe) {
++		pbe_programs(words);
++		if (trace) {
++			mark_shader(words + CLEAR_SHADER / 4, TRIANGLE_BG_MARKER, CLEAR_COLOR);
++			memcpy(words + CLEAR_SHADER / 4 + 10, pbe_code, 4 * sizeof(u32));
++		}
++	} else {
++		pvrsgx_pds_halt(&event);
++		clear_shader(words + CLEAR_SHADER / 4);
++	}
++	if (triangle || foreground_control)
++		triangle_programs(words);
++
++	bg = words + CLEAR_BG / 4;
++	bg[0] = CLEAR_SECONDARY >> 4;
++	bg[1] = (4 << 25) | (3 << 16) | 4;
++	bg[2] = BIT(26) | (CLEAR_PRIMARY >> 4);
++	if (foreground_control)
++		bg[2] = BIT(26) | (TRIANGLE_PRIMARY >> 4);
++	bg[5] = 0x40004000;
++	bg[7] = 0x41004000;
++	bg[9] = 0x40004100;
++	bg[6] = bg[8] = bg[10] = 0x3f800000;
++	if (texture)
++		texture_program(words, bg, mode);
++	if (triangle) {
++		bg[0] |= BIT(26);
++		bg[1] = (16 << 25) | (3 << 16) | 4;
++		triangle_region(words, bg, mode);
++	}
++
++	pixels = words + CLEAR_PIXELS / 4;
++	pixels[-1] = EDM_GUARD_BEFORE;
++	pixels[CLEAR_WORDS] = EDM_GUARD_AFTER;
++	words[TRIANGLE_BG_MARKER / 4] = 0;
++	words[TRIANGLE_FG_MARKER / 4] = 0;
++	words[TRIANGLE_SECONDARY_MARKER / 4] = 0;
++	wmb();
++	init_engines(sdev, sram);
++	record_stage(sram, 0x90);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE2, 0);
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, 0);
++	sgx_wr(sdev, 0x0a0c, BIT(24) | ((CLEAR_VA + CLEAR_SHADER) >> 8));
++	if (pbe) {
++		sgx_wr(sdev, 0x0a10, BIT(24) | ((CLEAR_VA + CLEAR_EOT_SHADER) >> 8));
++		sgx_wr(sdev, 0x0a14, BIT(24) | ((CLEAR_VA + CLEAR_PTOFF_SHADER) >> 8));
++	}
++	if (triangle || foreground_control)
++		sgx_wr(sdev, 0x0a18, BIT(24) | ((CLEAR_VA + TRIANGLE_SHADER) >> 8));
++	if (triangle)
++		sgx_wr(sdev, 0x0a1c, BIT(24) | ((CLEAR_VA + TRIANGLE_SECONDARY_SHADER) >> 8));
++	sgx_wr(sdev, 0x0a74, (3 << 22) | (4 << 16) | (16 << 10) | ((triangle ? 63 : 16) << 4));
++	sgx_wr(sdev, SGX540_PDS_EXEC_BASE, CLEAR_VA);
++	sgx_wr(sdev, 0x0a5c, CLEAR_EVENT);
++	sgx_wr(sdev, 0x0a60, pbe ? CLEAR_EVENT_DATA_WORDS / 4 : 1);
++	sgx_wr(sdev, 0x0a64, pbe ? 0x4cfe : 0xcfe);
++	sgx_wr(sdev, 0x04c4, (CLEAR_BG >> 4) | (texture ? 2 << 24 : 0));
++	if (benchmark)
++		sgx_wr(sdev, SGX540_ISP_MULTISAMPLE, 0x88); /* One sample at the pixel center. */
++	sgx_wr(sdev, 0x04bc, BIT(9) | (triangle ? BIT(8) : 0));
++	sgx_wr(sdev, 0x04b8, 0x3f800000);
++	sgx_wr(sdev, 0x0404, triangle ? 0 : 3);
++	sgx_wr(sdev, 0x0408, triangle ? CLEAR_VA + TRIANGLE_REGION : 0);
++	/* Start at pass 15 for a region containing overlapping opaque objects. */
++	sgx_wr(sdev, 0x0414, triangle ? (15 << 16) | BIT(8) : BIT(8));
++	sgx_wr(sdev, 0x040c, 0);
++	sgx_wr(sdev, 0x0410, 0);
++	sgx_wr(sdev, 0x0480, 0);
++	if (triangle) {
++		sgx_wr(sdev, 0x0418, 1);
++		sgx_wr(sdev, 0x048c, BIT(31));
++		sgx_wr(sdev, 0x0490, BIT(31));
++	}
++	sgx_wr(sdev, 0x063c, 0);
++	sgx_wr(sdev, 0x0cac, CLEAR_VA);
++	sgx_wr(sdev, 0x0400, 0x80);
++	sgx_wr(sdev, 0x0250, 0x88);
++	record_stage(sram, 0x91);
++	sgx_wr(sdev, SGX540_ISP_START, 1);
++	record_stage(sram, 0x92);
++	if (pbe) {
++		read_poll_timeout(READ_ONCE, fence, fence == CLEAR_FENCE, 20, 40000, false,
++				  pixels[CLEAR_WORDS + 1]);
++		read_poll_timeout(sgx_rd, status, status & SGX540_PBE_END_RENDER,
++				  20, 40000, false, sdev, SGX_CR_EVENT_STATUS);
++		/* The transfer can also report end-of-render with no PBE stores. */
++		if (status & SGX540_PBE_END_RENDER)
++			usleep_range(1000, 2000);
++		if (benchmark)
++			benchmark_triangle(sdev, pixels, fence == CLEAR_FENCE && status & SGX540_PBE_END_RENDER);
++	} else {
++		read_poll_timeout(READ_ONCE, fence, fence == CLEAR_FENCE, 20, 40000, false,
++				  pixels[CLEAR_WORDS + 1]);
++		status = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
++	}
++	isp = sgx_rd(sdev, SGX540_ISP_STATUS);
++	edge_signature = sgx_rd(sdev, SGX540_ISP_EDGE_SIGNATURE);
++	bif = sgx_rd(sdev, SGX540_BIF_STATUS);
++	fault = sgx_rd(sdev, SGX540_BIF_ADDRESS);
++	if (triangle)
++		stream_status = sgx_rd(sdev, SGX540_ISP_STREAM_STATUS);
++	pbe_status = sgx_rd(sdev, SGX540_PBE_STATUS);
++	pbe_signature = sgx_rd(sdev, SGX540_PBE_SIGNATURE);
++	record_stage(sram, 0x93);
++	reset_engines(sdev, SGX540_RESET_ENGINES);
++	for (unsigned int i = 0; i < CLEAR_WORDS; i++) {
++		u32 pixel = READ_ONCE(pixels[i]);
++		u32 color = foreground_control || (visible && i / 8 + i % 8 < (benchmark ? 7 : 8)) ? TRIANGLE_COLOR : CLEAR_COLOR;
++
++		if (mode == ISP_TEXTURE_ROW_BANDS)
++			color = texture_colors[3 * (i / 32)];
++		else if (texture)
++			color = texture_colors[2 * (i % 8 / 4) + i / 32];
++		matched += pixel == color;
++		if (pixel == TRIANGLE_COLOR)
++			foreground |= BIT_ULL(i);
++	}
++	guards = (READ_ONCE(pixels[-1]) == EDM_GUARD_BEFORE &&
++		  READ_ONCE(pixels[CLEAR_WORDS]) == EDM_GUARD_AFTER);
++	if (texture) {
++		u32 size = CLEAR_WORDS * sizeof(u32);
++		void __iomem *frame = ioremap(TEXTURE_READBACK + (mode - ISP_TEXTURE) * size, size);
++
++		if (frame) {
++			memcpy_toio(frame, pixels, size);
++			iounmap(frame);
++		}
++	}
++	writel(matched, result + 4);
++	writel(guards, result + 8);
++	writel(fence, result + 12);
++	writel(status, result + 16);
++	writel(isp, result + 20);
++	writel(bif, result + 24);
++	writel(fault, result + 28);
++	writel(READ_ONCE(pixels[0]), result + 32);
++	writel(pbe_status, result + 36);
++	writel(pbe_signature, result + 40);
++	writel(lower_32_bits(foreground), result + 44);
++	writel(upper_32_bits(foreground), result + 48);
++	writel(stream_status, result + 52);
++	writel(READ_ONCE(words[TRIANGLE_BG_MARKER / 4]), result + 56);
++	writel(READ_ONCE(words[TRIANGLE_FG_MARKER / 4]), result + 60);
++	writel(READ_ONCE(words[TRIANGLE_SECONDARY_MARKER / 4]), result + 64);
++	writel(edge_signature, result + 68);
++	writel(CLEAR_TAG, result);
++	readl(result);
++	pvrsgx_kmem_free(sdev, &memory);
++	record_stage(sram, 0x94);
++unmap:
++	iounmap(result);
++}
++
++/* Assembled from ports/xgb35/sgx540-ukfacts.use (c545 dialect). */
++static const u32 ukfacts_code[] = {
++	0x00000000, 0xfa440700,
++	0x02200300, 0xfc200080,
++	0xa0444000, 0xe8230000,
++	0xa0644080, 0xe8230000,
++	0x00000000, 0xf9200000,
++	0x80044202, 0xf0220000,
++	0x80044283, 0xf0220000,
++	0x00800001, 0xfc200000,
++	0x80a10082, 0xa8020080,
++	0x80044305, 0xf0220000,
++	0x00d45678, 0xfc204110,
++	0x000c0204, 0x48081281,
++	0x0000000e, 0xf9000000,
++	0x00cdbeef, 0xfc237150,
++	0x80044386, 0xf0220000,
++	0x00000000, 0xf8200000,
++	0x00000000, 0xf9200000,
++	0x00004000, 0xfc200000,
++	0x2000004b, 0xfe290000,
++	0x00000000, 0xf8040140,
++};
++
++static const u32 ukfacts_stub_b1[] = {
++	0x0014b001, 0xfc200020, 0x20014033, 0xfe290000, 0x00000000, 0xf8040140,
++};
++
++static const u32 ukfacts_stub_b2[] = {
++	0x0014b002, 0xfc200020, 0x20014033, 0xfe290000, 0x00000000, 0xf8040140,
++};
++
++static const u32 ukfacts_stub_c[] = {
++	0x0014c001, 0xfc200020, 0x20014033, 0xfe290000, 0x00000000, 0xf8040140,
++};
++
++struct sgx540_probe_irq_state {
++	struct pvrsgx_device *sdev;
++	atomic_t count;
++	u32 last_status;
++};
++
++static irqreturn_t sgx540_probe_irq(int irq, void *arg)
++{
++	struct sgx540_probe_irq_state *st = arg;
++	u32 status = sgx_rd(st->sdev, SGX_CR_EVENT_STATUS) &
++		     sgx_rd(st->sdev, SGX_CR_EVENT_HOST_ENABLE);
++	int count;
++
++	if (!(status & SGX_CR_EVENT_STATUS_SW_EVENT))
++		return IRQ_NONE;
++	WRITE_ONCE(st->last_status, status);
++	count = atomic_inc_return(&st->count);
++	sgx_wr(st->sdev, SGX_CR_EVENT_HOST_CLEAR,
++	       SGX_CR_EVENT_HOST_CLEAR_SW_EVENT | SGX_CR_EVENT_HOST_CLEAR_MASTER_INTERRUPT);
++	if (count >= 16)
++		sgx_wr(st->sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
++	return IRQ_HANDLED;
++}
++
++static u32 probe_inv(struct pvrsgx_device *sdev, u32 reg, u32 inv_base)
++{
++	u32 v = 0;
++
++	sgx_wr(sdev, reg, 1);
++	read_poll_timeout(sgx_rd, v, (v & ~inv_base) != 0, 10, 2000, false, sdev, 0x0138);
++	v &= ~inv_base;
++	if (v)
++		sgx_wr(sdev, 0x0140, v);
++	udelay(10);
++	return v;
++}
++
++static void write_ukfacts_pds(u32 *words, u32 doutu0)
++{
++	struct pvrsgx_pds pds = { .w = words, .data = 4 };
++
++	pvrsgx_pds_ds(&pds, PDS_D0(0), doutu0);
++	pvrsgx_pds_ds(&pds, PDS_D0(1), BIT(1));
++	pvrsgx_pds_ds(&pds, PDS_D1(0), 0);
++	pvrsgx_pds_movs(&pds, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
++	pvrsgx_pds_halt(&pds);
++}
++
++static void ukernel_facts_probe(struct pvrsgx_device *sdev, void __iomem *sram)
++{
++	struct pvrsgx_kmem memory = {};
++	struct sgx540_probe_irq_state irq_state = { .sdev = sdev };
++	void __iomem *out;
++	u32 *words;
++	u32 rec[UKFACTS_WORDS] = {};
++	u32 inv_base, v;
++	int err, irq_err;
++
++	out = ioremap(UKFACTS_RECEIPT, UKFACTS_WORDS * sizeof(u32));
++	if (!out)
++		return;
++	for (unsigned int i = 0; i < UKFACTS_WORDS; i++)
++		writel(0, out + i * sizeof(u32));
++
++	err = pvrsgx_kmem_alloc(sdev, &memory, EDM_PAGE, PAGE_SIZE,
++				SGX_MMU_PTE_CACHECONSISTENT | SGX_MMU_PTE_EDMPROTECT, GFP_KERNEL);
++	if (err) {
++		drm_err(&sdev->base, "XGB35_SGX540_UKFACTS_ALLOC err=%d\n", err);
++		goto unmap_out;
++	}
++	words = memory.cpu;
++
++	/* Part 1: invalidate completion masks in 0x138 and MADD in 0x12c. */
++	init_engines(sdev, sram);
++	sgx_wr(sdev, 0x0140, 0xffffffff);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, 0xffffffff);
++	inv_base = sgx_rd(sdev, 0x0138);
++	rec[6] = inv_base;
++	rec[7] = probe_inv(sdev, 0x0ad0, inv_base);
++	rec[8] = probe_inv(sdev, 0x0ad4, inv_base);
++	rec[9] = probe_inv(sdev, 0x0adc, inv_base);
++	rec[10] = probe_inv(sdev, 0x0ae0, inv_base);
++	rec[11] = probe_inv(sdev, 0x0a08, inv_base) | sgx_rd(sdev, SGX_CR_EVENT_STATUS);
++
++	sgx_wr(sdev, 0x0804, sgx_rd(sdev, 0x0804) | BIT(28));
++	read_poll_timeout(sgx_rd, v, (v & BIT(26)) != 0, 10, 2000, false,
++			  sdev, SGX_CR_EVENT_STATUS);
++	rec[12] = v & BIT(26);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, BIT(26));
++
++	/* Part 2 (Test A): ukernel.py ISA + [moe] LD/ST + r17 + non-zero PDS_EXEC_BASE + IRQ. */
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR, 0xffffffff);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_CLEAR2, 0xffffffff);
++	irq_err = request_irq(sdev->irq, sgx540_probe_irq, IRQF_SHARED,
++			      "sgx540-probe", &irq_state);
++
++	memset(words, 0, PAGE_SIZE);
++	write_ukfacts_pds(words, 0x08000000 | 15);
++	memcpy(words + 0x100 / 4, ukfacts_code, sizeof(ukfacts_code));
++	words[0x300 / 4] = 0xaa000000;
++	words[0x304 / 4] = 0xaa000001;
++	words[0x308 / 4] = 0xaa000002;
++	words[0x30c / 4] = 0xaa000003;
++	wmb();
++
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE,
++	       irq_err == 0 ? SGX_CR_EVENT_STATUS_SW_EVENT : 0);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE2, 0);
++	sgx_wr(sdev, SGX540_EVENT_TIMER, 0);
++	sgx_wr(sdev, SGX540_CODE_BASE15, (3 << 24) | ((EDM_PAGE + 0x100) >> 8));
++	sgx_wr(sdev, SGX540_PDS_EXEC_BASE, 0x00800000);
++	sgx_wr(sdev, SGX540_EVENT_EXEC, EDM_PAGE - 0x00800000);
++	sgx_wr(sdev, SGX540_EVENT_DATA, 1);
++	sgx_wr(sdev, SGX540_EVENT_INFO, SGX540_EVENT_INFO_32T);
++	sgx_wr(sdev, SGX540_EVENT_KICKER, EDM_PAGE + 0x400);
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, SGX540_SOFTWARE_EVENT);
++	sgx_wr(sdev, SGX540_EVENT_KICK2, 1);
++
++	read_poll_timeout(READ_ONCE, v,
++			  (READ_ONCE(words[0x31c / 4]) != 0 || READ_ONCE(words[0x320 / 4]) != 0) &&
++			  (irq_err != 0 || atomic_read(&irq_state.count) > 0),
++			  50, 20000, false, words[0x31c / 4]);
++	udelay(1000);
++
++	rec[1] = sdev->irq;
++	rec[2] = irq_err;
++	rec[3] = atomic_read(&irq_state.count);
++	rec[4] = READ_ONCE(irq_state.last_status);
++	rec[5] = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
++	rec[13] = sgx_rd(sdev, 0x0b14);
++	rec[14] = sgx_rd(sdev, 0x0b20);
++	rec[15] = sgx_rd(sdev, SGX540_BIF_STATUS);
++	rec[16] = sgx_rd(sdev, SGX540_BIF_ADDRESS);
++
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, 0);
++	if (!irq_err)
++		free_irq(sdev->irq, &irq_state);
++
++	for (unsigned int i = 0; i < 6; i++)
++		rec[17 + i] = READ_ONCE(words[0x310 / 4 + i]);
++
++	/* Part 3 (Test B): DOUTU non-zero code offset units (bytes vs instructions). */
++	init_engines(sdev, sram);
++	memset(words, 0, PAGE_SIZE);
++	write_ukfacts_pds(words, 0x08000000 | (0x100 << 4) | 15);
++	memcpy(words + 0x100 / 4, ukfacts_stub_b1, sizeof(ukfacts_stub_b1));
++	memcpy(words + 0x800 / 4, ukfacts_stub_b2, sizeof(ukfacts_stub_b2));
++	wmb();
++
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE2, 0);
++	sgx_wr(sdev, SGX540_CODE_BASE15, (3 << 24) | (EDM_PAGE >> 8));
++	sgx_wr(sdev, SGX540_PDS_EXEC_BASE, 0);
++	sgx_wr(sdev, SGX540_EVENT_EXEC, EDM_PAGE);
++	sgx_wr(sdev, SGX540_EVENT_DATA, 1);
++	sgx_wr(sdev, SGX540_EVENT_INFO, SGX540_EVENT_INFO_32T);
++	sgx_wr(sdev, SGX540_EVENT_KICKER, EDM_PAGE + 0x400);
++	sgx_wr(sdev, SGX540_EVENT_TIMER, 0);
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, SGX540_SOFTWARE_EVENT);
++	sgx_wr(sdev, SGX540_EVENT_KICK2, 1);
++	read_poll_timeout(sgx_rd, v, v != 0, 20, 10000, false, sdev, SGX540_EVENT_TIMER);
++	rec[23] = v;
++
++	/* Part 4 (Test C): Host CCB doorbell (EVENT_KICK) with EVENT_PDS_ENABLE_ALL. */
++	init_engines(sdev, sram);
++	memset(words, 0, PAGE_SIZE);
++	write_ukfacts_pds(words, 0x08000000 | 15);
++	memcpy(words + 0x100 / 4, ukfacts_stub_c, sizeof(ukfacts_stub_c));
++	words[0x400 / 4] = 1;
++	wmb();
++
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE2, 0);
++	sgx_wr(sdev, SGX540_CODE_BASE15, (3 << 24) | ((EDM_PAGE + 0x100) >> 8));
++	sgx_wr(sdev, SGX540_PDS_EXEC_BASE, 0);
++	sgx_wr(sdev, SGX540_EVENT_EXEC, EDM_PAGE);
++	sgx_wr(sdev, SGX540_EVENT_DATA, 1);
++	sgx_wr(sdev, SGX540_EVENT_INFO, SGX540_EVENT_INFO_32T);
++	sgx_wr(sdev, SGX540_EVENT_KICKER, EDM_PAGE + 0x400);
++	sgx_wr(sdev, SGX540_EVENT_TIMER, 0);
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, SGX545_CR_EVENT_PDS_ENABLE_ALL);
++	sgx_wr(sdev, SGX_CR_EVENT_KICK, SGX_CR_EVENT_KICK_NOW);
++	read_poll_timeout(sgx_rd, v, v != 0, 20, 10000, false, sdev, SGX540_EVENT_TIMER);
++	rec[24] = v;
++
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, 0);
++	reset_engines(sdev, SGX540_RESET_ENGINES);
++
++	rec[0] = UKFACTS_TAG;
++	for (unsigned int i = 0; i < UKFACTS_WORDS; i++)
++		writel(rec[i], out + i * sizeof(u32));
++	readl(out);
++	drm_info(&sdev->base,
++		 "XGB35_SGX540_UKFACTS irq=%u err=%d cnt=%u inv=%#x/%#x/%#x/%#x/%#x/%#x w=%#x,%#x,%#x,%#x,%#x,%#x doutu=%#x info6=%#x\n",
++		 rec[1], (int)rec[2], rec[3], rec[7], rec[8], rec[9], rec[10], rec[11], rec[12],
++		 rec[17], rec[18], rec[19], rec[20], rec[21], rec[22], rec[23], rec[24]);
++
++	pvrsgx_kmem_free(sdev, &memory);
++unmap_out:
++	iounmap(out);
++}
++
++void pvrsgx_sgx540_edm_probe(struct pvrsgx_device *sdev)
++{
++	struct pvrsgx_kmem memory = {};
++	struct pvrsgx_pds pds;
++	void __iomem *sram;
++	u32 timer, reply, status, bif_status, bif_address, guards;
++	u32 *words;
++	bool halt_only;
++	int err;
++
++	if (sdev->core_id != 0x01140000 || sdev->core_rev != 0x00010300 ||
++	    !device_property_read_bool(sdev->base.dev, "openatm,ram-edm-probe") ||
++	    !device_is_compatible(sdev->base.dev, "openatm,xgb35-sgx540"))
++		return;
++
++	sram = ioremap(XGB35_SRAM_EDM_SNAPSHOT, XGB35_SRAM_EDM_SNAPSHOT_SIZE);
++	if (!sram)
++		return;
++	halt_only = device_property_read_bool(sdev->base.dev, "openatm,ram-pds-halt");
++	record_stage(sram, 2);
++	err = pvrsgx_kmem_alloc(sdev, &memory, EDM_PAGE, PAGE_SIZE,
++			       SGX_MMU_PTE_EDMPROTECT, GFP_KERNEL);
++	if (err) {
++		drm_err(&sdev->base, "XGB35_SGX540_EDM_ALLOC err=%d\n", err);
++		goto unmap_sram;
++	}
++
++	words = memory.cpu;
++	pds = (struct pvrsgx_pds){ .w = words, .data = 4 };
++	/* Four temps, base 15, offset zero, per-instance init task. */
++	pvrsgx_pds_ds(&pds, PDS_D0(0), (1 << 24) | 15);
++	pvrsgx_pds_ds(&pds, PDS_D0(1), BIT(1));
++	pvrsgx_pds_ds(&pds, PDS_D1(0), 0);
++	if (!halt_only)
++		pvrsgx_pds_movs(&pds, PDS_DOUTU, PDS_D0(0), PDS_D0(1), PDS_D1(0), PDS_D0(0));
++	pvrsgx_pds_halt(&pds);
++	memcpy(words + EDM_CODE / 4, edm_code, sizeof(edm_code));
++	words[EDM_REPLY / 4 - 1] = EDM_GUARD_BEFORE;
++	words[EDM_REPLY / 4 + 1] = EDM_GUARD_AFTER;
++	wmb();
++
++	init_engines(sdev, sram);
++
++	record_stage(sram, 5);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE, 0);
++	sgx_wr(sdev, SGX_CR_EVENT_HOST_ENABLE2, 0);
++	sgx_wr(sdev, SGX540_EVENT_TIMER, 0);
++	sgx_wr(sdev, SGX540_CODE_BASE15, (3 << 24) | ((EDM_PAGE + EDM_CODE) >> 8));
++	sgx_wr(sdev, SGX540_PDS_EXEC_BASE, 0);
++	sgx_wr(sdev, SGX540_EVENT_EXEC, EDM_PAGE);
++	sgx_wr(sdev, SGX540_EVENT_DATA, 1);
++	/* Four unified temp/attribute words, EDM, no preemption, single dispatch. */
++	sgx_wr(sdev, SGX540_EVENT_INFO, BIT(13) | (3 << 11) | BIT(10) | BIT(0));
++	sgx_wr(sdev, SGX540_EVENT_KICKER, EDM_PAGE + EDM_KICKER);
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, SGX540_SOFTWARE_EVENT);
++	record_stage(sram, 0x51);
++	writel(sgx_rd(sdev, SGX540_EVENT_TIMER), sram + 0x1c);
++	record_stage(sram, 0x52);
++	writel(sgx_rd(sdev, SGX540_BIF_DIRECTORY), sram + 0x30);
++	record_stage(sram, 6);
++	sgx_wr(sdev, SGX540_EVENT_KICK2, 1);
++	record_stage(sram, 7);
++	/* Keep the first sample in SRAM even if reading the GPU stalls the CPU. */
++	read_poll_timeout(READ_ONCE, reply, reply == EDM_MEMORY_MARKER, 20, 20000,
++			  false, words[EDM_REPLY / 4]);
++	writel(reply, sram + 0x20);
++	record_stage(sram, 0x71);
++	status = sgx_rd(sdev, SGX_CR_EVENT_STATUS);
++	writel(status, sram + 0x28);
++	record_stage(sram, 0x72);
++	bif_status = sgx_rd(sdev, SGX540_BIF_STATUS);
++	writel(bif_status, sram + 0x2c);
++	record_stage(sram, 0x73);
++	bif_address = sgx_rd(sdev, SGX540_BIF_ADDRESS);
++	writel(bif_address, sram + 0x30);
++	record_stage(sram, 0x74);
++	timer = sgx_rd(sdev, SGX540_EVENT_TIMER);
++	writel(timer, sram + 0x1c);
++	record_stage(sram, 8);
++	sgx_wr(sdev, SGX540_EVENT_ENABLE, 0);
++	reset_engines(sdev, SGX540_RESET_ENGINES);
++	guards = (READ_ONCE(words[EDM_REPLY / 4 - 1]) == EDM_GUARD_BEFORE &&
++		  READ_ONCE(words[EDM_REPLY / 4 + 1]) == EDM_GUARD_AFTER);
++	for (unsigned int i = 0; i < EDM_WINDOW_WORDS; i++)
++		writel(READ_ONCE(words[EDM_WINDOW_START / 4 + i]), sram + 0x34 + 4 * i);
++	record_stage(sram, 9);
++	drm_info(&sdev->base,
++		 "XGB35_SGX540_EDM timer=0x%08x reply=0x%08x guards=0x%x event=0x%08x bif=0x%08x addr=0x%08x\n",
++		 timer, reply, guards, status, bif_status, bif_address);
++	pvrsgx_kmem_free(sdev, &memory);
++	record_stage(sram, 10);
++	if (reply == EDM_MEMORY_MARKER && guards &&
++	    device_property_read_bool(sdev->base.dev, "openatm,ram-isp-clear")) {
++		if (device_property_read_bool(sdev->base.dev, "openatm,ram-isp-benchmark")) {
++			isp_clear(sdev, sram, ISP_MARKED_CLEAR);
++			isp_clear(sdev, sram, ISP_FOREGROUND_CONTROL);
++			isp_clear(sdev, sram, ISP_BENCHMARK);
++		} else if (device_property_read_bool(sdev->base.dev, "openatm,ram-pbe-clear") &&
++		    device_property_read_bool(sdev->base.dev, "openatm,ram-isp-triangle")) {
++			for (enum isp_probe mode = ISP_MARKED_CLEAR; mode <= ISP_TEXTURE_ROW_BANDS; mode++)
++				isp_clear(sdev, sram, mode);
++		} else {
++			isp_clear(sdev, sram, ISP_CLEAR);
++		}
++		ukernel_facts_probe(sdev, sram);
++	}
++unmap_sram:
++	iounmap(sram);
++}
+diff --git a/drm/powervr_sgx/pvrsgx_sgx540_probe.h b/drm/powervr_sgx/pvrsgx_sgx540_probe.h
+new file mode 100644
+index 00000000..4447c8b6
+--- /dev/null
++++ b/drm/powervr_sgx/pvrsgx_sgx540_probe.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef PVRSGX_SGX540_PROBE_H
++#define PVRSGX_SGX540_PROBE_H
++
++struct pvrsgx_device;
++
++#if IS_ENABLED(CONFIG_DRM_POWERVR_SGX_OF)
++void pvrsgx_sgx540_edm_probe(struct pvrsgx_device *sdev);
++#else
++static inline void pvrsgx_sgx540_edm_probe(struct pvrsgx_device *sdev) { }
++#endif
++
++#endif
+diff --git a/drm/powervr_sgx/pvrsgx_transfer.c b/drm/powervr_sgx/pvrsgx_transfer.c
+index 7ee69666..1d76fd83 100644
+--- a/drm/powervr_sgx/pvrsgx_transfer.c
++++ b/drm/powervr_sgx/pvrsgx_transfer.c
+@@ -178,10 +178,11 @@ void pvrsgx_transfer_job_build(struct pvrsgx_job *job, u32 data[6])
+ 	cmd->size = sizeof(*cmd);
+ 	cmd->flags = job->transfer.dst_twiddled ? PVRSGX_TRANSFER_DST_TWIDDLED : 0;
+ 	/*
+-	 * The microkernel ORs this into DMS_CTRL's partition fields (b22-26). On the SGX530,
+-	 * 7 pixel partitions stall a transfer after a few tiles; 3 vertex and 3 pixel don't.
++	 * The microkernel ORs this into DMS_CTRL's partition fields (b22-26). On
++	 * SGX530/SGX540 (6 output partitions), 7 pixel partitions stall or misbehave;
++	 * 3 vertex and 3 pixel don't.
+ 	 */
+-	cmd->unk_194 = job->ctx->sdev->family->core == 530 ? 0x06c00000 : 0x07c00000;
++	cmd->unk_194 = pvrsgx_core_single_context(job->ctx->sdev->family) ? 0x06c00000 : 0x07c00000;
+ 	probe_xfer_words(job->ctx->sdev, cmd);
+ 
+ 	/* No source syncs; one destination, the kernel's completion sync. */
+diff --git a/drm/powervr_sgx/tests/pvrsgx_core_test.c b/drm/powervr_sgx/tests/pvrsgx_core_test.c
+index 179425e7..32f02219 100644
+--- a/drm/powervr_sgx/tests/pvrsgx_core_test.c
++++ b/drm/powervr_sgx/tests/pvrsgx_core_test.c
+@@ -119,6 +119,8 @@ static void core_test_sgx530(struct kunit *test)
+ 		if (families[i].core == 530)
+ 			continue;
+ 		KUNIT_EXPECT_FALSE(test, families[i].quirks & PVRSGX_QUIRK_KICKER_SKIP_ZERO);
++		if (families[i].core == 540)
++			continue;
+ 		KUNIT_EXPECT_FALSE(test, families[i].features & PVRSGX_FEATURE_IMPORT_DMA_SYNC);
+ 		KUNIT_EXPECT_EQ(test, families[i].job_timeout_ms, 0);
+ 	}
+diff --git a/mesa/src/gallium/drivers/sgx/sgx_program.c b/mesa/src/gallium/drivers/sgx/sgx_program.c
+index 0b9ab66e..9c4cfe48 100644
+--- a/mesa/src/gallium/drivers/sgx/sgx_program.c
++++ b/mesa/src/gallium/drivers/sgx/sgx_program.c
+@@ -3480,9 +3480,8 @@ compile_shader(struct sgx_context *ctx, struct sgx_pipe_shader *so,
+          nir_print_shader(nir, stderr);
+       }
+    }
+-   /* a host-tiled core (the SGX530): its instruction subset, no F16, one
+-    * phase (sgx_compiler.h, ht_finish_fs) */
+-   if (screen->core->host_tiled) {
++   /* SGX540 also lacks the SGX545 per-instruction MOE increments. */
++   if (screen->core->host_tiled || screen->core->id == 0x0114) {
+       opts.sgx530 = true;
+       opts.f16 = opts.fs_mediump = false;
+       opts.f16_samples = opts.dep_f16_samples = false;
+diff --git a/mesa/src/gallium/winsys/sgx/drm/sgx_frame530.c b/mesa/src/gallium/winsys/sgx/drm/sgx_frame530.c
+index 1aacd8db..ec495790 100644
+--- a/mesa/src/gallium/winsys/sgx/drm/sgx_frame530.c
++++ b/mesa/src/gallium/winsys/sgx/drm/sgx_frame530.c
+@@ -43,6 +43,23 @@
+ #define HT_TILE_H 16
+ #define HT_PART_TILES 16    /* region headers a transfer takes: a 17th stalls
+                                the 3D, so a frame is a transfer per 16 tiles */
++
++static unsigned
++ht_part_tiles(const struct sgxws_ctx *c, unsigned tiles)
++{
++   static int cached = -1;
++
++   if (cached < 0) {
++      const char *env = getenv("SGX_HT_PART_TILES");
++      int v = env ? atoi(env) : 0;
++      cached = v > 0 ? v : 0;
++   }
++   if (cached > 0)
++      return (unsigned)cached;
++   if (c->dev->core && c->dev->core->pds_interleave_2dw)
++      return tiles;
++   return HT_PART_TILES;
++}
+ #define HT_PAGE 4096        /* an object block crossing one stalls the 3D */
+ #define HT_BLOCK 64         /* a stream block: 7 entries, then the end or a
+                                link; an 8th entry stalls the 3D */
+@@ -103,12 +120,17 @@ static uint32_t
+ pds_put(struct sgxws_ctx *c, const uint32_t *src, unsigned rows,
+         unsigned code_words, uint32_t *rows_out)
+ {
+-   unsigned out = pds_rows(rows);
++   bool interleave_2dw = c->dev->core && c->dev->core->pds_interleave_2dw;
++   unsigned out = interleave_2dw ? rows : pds_rows(rows);
+    uint32_t *p, va = sgxws_pds_pix_alloc(c, (out * 4 + code_words) * 4, &p);
+ 
+-   memset(p, 0, out * 16);
+-   for (unsigned i = 0; i < rows * 4; i++)
+-      p[ds_word((i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
++   if (interleave_2dw) {
++      memcpy(p, src, rows * 16);
++   } else {
++      memset(p, 0, out * 16);
++      for (unsigned i = 0; i < rows * 4; i++)
++         p[ds_word((i >> 2) * 2 + (i & 1) + (i & 2 ? 0x40 : 0))] = src[i];
++   }
+    memcpy(p + out * 4, src + rows * 4, code_words * 4);
+    *rows_out = out;
+    return va;
+@@ -163,6 +185,8 @@ doutu(struct sgxws_ctx *c, uint32_t use_va, unsigned temps)
+ struct sgxws_ht {
+    struct sgxws_bo pb[SGXWS_MAX_SLOTS];
+    uint32_t pb_size[SGXWS_MAX_SLOTS];
++   uint32_t *pb_scratch;
++   uint32_t pb_scratch_size;
+    /* the fixed programs: the background's secondary task, the end-of-tile
+     * task (its PBE words by DMA, so no temporaries), the ptoff task, the
+     * iterated colour's pixel task */
+@@ -255,6 +279,7 @@ sgxws_ht_fini(struct sgxws_ctx *c)
+    for (unsigned i = 0; i < SGXWS_MAX_SLOTS; i++)
+       if (h->pb_size[i])
+          sgxws_bo_free(c->dev, &h->pb[i]);
++   free(h->pb_scratch);
+    free(h->tris);
+    free(h->set_data);
+    free(h->sa_data);
+@@ -565,7 +590,8 @@ sgxws_ht_tri_prog(struct sgxws_ctx *c, const float xyz[3][3], const float *const
+ static uint32_t
+ pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, uint32_t *rows)
+ {
+-   const uint32_t eot = doutu(c, c->ht->eot_use, 0);
++   /* Wait for DOUTD into pa0..pa4 (EURASIA_PDS_DOUTU0_PDSDMADEPENDENCY). */
++   const uint32_t eot = doutu(c, c->ht->eot_use, 0) | 1u << 21;
+    const uint32_t emit = doutu(c, c->ht->ptoff_use, 0);
+    uint32_t p[16 + 28] = {
+       /* rows of DS0 DS0 DS1 DS1 */
+@@ -694,7 +720,7 @@ sa_secondary(struct sgxws_ctx *c, uint32_t va, unsigned n, unsigned base)
+    uint32_t p[4 * 9 + 10], at;
+ 
+    memset(p, 0, sizeof(p));
+-   p[0] = doutu(c, c->ht->nop_use, 0);
++   p[0] = doutu(c, c->ht->nop_use, 0) | 1u << 21;
+    p[1] = 0x00000004;
+    for (unsigned d = 0; d < dmas; d++) {
+       p[4 * (d + 1)] = va + 64 * d;
+@@ -1003,8 +1029,18 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
+     * block's; objects take HT_OBJ_CTL), primary */
+    const uint32_t clear_pds[3] = {pds_state(c, sec_va, sec_rows), 0x10030001, prims[0]};
+ 
++   if (end > h->pb_scratch_size) {
++      uint32_t *p = realloc(h->pb_scratch, end);
++
++      if (!p) {
++         free(cnt), free(at);
++         return -ENOMEM;
++      }
++      h->pb_scratch = p;
++      h->pb_scratch_size = end;
++   }
+    base = h->pb[c->slot].va;
+-   w = h->pb[c->slot].map;
++   w = h->pb_scratch;
+    memset(w, 0, end);
+    if (h->n_sa_data)
+       memcpy(w + sa_at / 4, h->sa_data, h->n_sa_data * 4);
+@@ -1093,9 +1129,12 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
+          }
+          if (tri->n_sa)
+             pds[0] = last_sec;
+-         /* b18-21: the secondary attributes, sa0 on, in 32s (1 the stock
+-          * triangles'; 2026-12-07); 1 doesn't reach sa31 (2026-12-07) */
+-         pds[1] = ht_obj_ctl(p->psize) | ((p->sa_base + tri->n_sa) / 32 + 1) << 18;
++         /* b18-24: secondary attributes (sa0 on), in 4-dword units on 2-dword
++          * interleave cores (SGX540) and in 32-dword units on SGX530. */
++         uint32_t sa_sz = (c->dev->core && c->dev->core->pds_interleave_2dw)
++                             ? ((p->sa_base + tri->n_sa + 3) >> 2)
++                             : ((p->sa_base + tri->n_sa) / 32 + 1);
++         pds[1] = ht_obj_ctl(p->psize) | sa_sz << 18;
+          pds[2] = prog_prims[tri->prog];
+          object_sets(w + tri->obj / 4, pds, 2 * p->n_sets, h->set_data + tri->sets,
+                      &tri->isp, tri->v, tri->z);
+@@ -1146,9 +1185,11 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
+       r[1] = at[i];
+       r[2] = 0;
+    }
+-   for (unsigned i = HT_PART_TILES - 1; i < tiles - 1; i += HT_PART_TILES)
++   unsigned part_tiles = ht_part_tiles(c, tiles);
++   for (unsigned i = part_tiles - 1; i < tiles - 1; i += part_tiles)
+       w[HT_HEADERS / 4 + 3 * i] |= 0x90000000;
+    w[HT_HEADERS / 4 + 3 * (tiles - 1)] |= 0x90000000;
++   memcpy(h->pb[c->slot].map, w, end);
+    free(cnt), free(at);
+    sgxws_bo_cpu_written(&h->pb[c->slot]);
+    if (c->dev->verbose)
+@@ -1158,8 +1199,8 @@ sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j)
+    j->bg_block = base + HT_BG;
+    j->pixel_event = pixel_event(c, base + HT_PBE, &j->pixel_event_rows);
+    j->region_headers = base + HT_HEADERS;
+-   j->n_parts = DIV_ROUND_UP(tiles, HT_PART_TILES);
+-   j->part_stride = HT_PART_TILES * 12;
++   j->n_parts = DIV_ROUND_UP(tiles, part_tiles);
++   j->part_stride = part_tiles * 12;
+    j->last_tile_x = nx - 1;
+    j->last_tile_y = ny - 1;
+    j->bg_depth = h->clear_depth;
+diff --git a/mesa/src/sgx/common/sgx_core.c b/mesa/src/sgx/common/sgx_core.c
+index d460b6f0..504bcec2 100644
+--- a/mesa/src/sgx/common/sgx_core.c
++++ b/mesa/src/sgx/common/sgx_core.c
+@@ -56,6 +56,7 @@ static const struct sgx_core sgx_cores[] = {
+       .ld_const_mem = true,
+       .pds_samples = true,
+       .f16_sample_return = true,
++      .pds_interleave_2dw = true,
+ 
+       .sample_texture_heap_only = true,
+       .npot_mip_hangs = true,
+@@ -99,6 +100,45 @@ static const struct sgx_core sgx_cores[] = {
+       .host_tiled = true,
+       .sample_texture_heap_only = true,
+    },
++   {
++      /* SGX540 revision 1.3.0 (Actions ATS3605 / XGB35): host-tiled bring-up,
++       * using the conservative SGX530 feature subset first. */
++      .name = "SGX540",
++      .id = 0x0114,
++      .rev_min = 0x00010300,
++      .rev_max = 0x00010300,
++      .usse = SGX_USSE1,
++      .verified_on = NULL,
++
++      .max_texture_size = 2048,
++      .max_cube_levels = 12,
++      .samplers = 8,
++      .vs_inputs = 16,
++      .vs_outputs = 8,
++      .fs_inputs = 8,
++      .gl_max_temps = 64,
++      .temps = 64,
++      .pa_regs = 128,
++      .sa_regs = 128,
++      .coord_sets = 8,
++      .max_iters = 8,
++      .max_samples = 8,
++      .fragcoord_iter = 14,
++      .rt_max_width = 2048,
++      .rt_max_height = 2048,
++      .rt_max_samples = 1,
++      .line_width_max = 16,
++      .point_size_max = 511,
++
++      .vertex_task_dwords = 128,
++      .vertex_task_max = 16,
++      .dma_chunk_dwords = 16,
++
++      .pds_samples = true,
++      .pds_interleave_2dw = true,
++      .host_tiled = true,
++      .sample_texture_heap_only = true,
++   },
+ };
+ 
+ const struct sgx_core *
+diff --git a/mesa/src/sgx/common/sgx_core.h b/mesa/src/sgx/common/sgx_core.h
+index 9cb7eb2e..9a546b11 100644
+--- a/mesa/src/sgx/common/sgx_core.h
++++ b/mesa/src/sgx/common/sgx_core.h
+@@ -71,6 +71,7 @@ struct sgx_core {
+    bool ld_const_mem;     /* constants past SA from memory (ld.a.d) [HW] */
+    bool pds_samples;      /* the PDS samples non-dependent textures [HW] */
+    bool f16_sample_return; /* the TAG returns F16 texels (T3 01028800) [HW] */
++   bool pds_interleave_2dw; /* PDS data stored in 2-dword DS0/DS1 rows (SGX540/545), not 8-dword blocks (SGX530) */
+ 
+    /* ---- how frames are built ---- */
+    bool host_tiled; /* the TA isn't driven: frames are binned on the CPU and run
+diff --git a/ukernel/build.py b/ukernel/build.py
+index 4a494f91..4030a6fc 100644
+--- a/ukernel/build.py
++++ b/ukernel/build.py
+@@ -19,6 +19,7 @@ fixed constants (docs/SRVINIT.md, "What still comes from Imagination").
+ """
+ import json
+ import os
++import re
+ import struct
+ import sys
+ 
+@@ -51,6 +52,7 @@ def resolve():
+     every immediate numeric (branch targets and per-core symbols resolved here), or
+     ("raw", (lo, hi)) for a pre-encoded word. The assembler never sees a symbol."""
+     a = ukernel.program()
++    resolve.waits = a.waits
+     # first pass: assign each real instruction an index; labels mark the next one
+     idx = 0
+     pending = []
+@@ -106,7 +108,7 @@ def _encode_sgxasm(items, tool):
+     raw items are spliced back at their positions (docs/UKERNEL-TOOLING.md §2)."""
+     import subprocess
+     text_lines = [t for kind, t in items if kind == "text"]
+-    proc = subprocess.run([tool, "-b", "-c", ukernel.CORE_NAME],
++    proc = subprocess.run([tool, "-b", "-c", f"sgx{ukernel.ISA_CORE}"],
+                           input=("\n".join(text_lines) + "\n").encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+     if proc.returncode != 0:
+@@ -125,8 +127,16 @@ def _encode_sgxasm(items, tool):
+     return words
+ 
+ 
++def temps(items):
++    """the temporaries the image needs: its highest rN, plus 1 (i0-i3 are r124+)"""
++    n = [int(m.group(1)) for kind, v in items if kind == "text"
++         for m in re.finditer(r"\br(\d+)\b", v)]
++    return max((r for r in n if r < 124), default=-1) + 1
++
++
+ def assemble():
+     items, offset, patches = resolve()
++    assemble.items = items
+     tool = os.environ.get("SGX_ASM")
+     if not tool:
+         sys.exit("build.py: set SGX_ASM to an sgx-asm (sh ukernel/sgx-asm.sh DIR builds DIR/sgx-asm)")
+@@ -145,7 +155,7 @@ def main():
+     # (the bgblock is CPU-written, so powervr_sgx drops kernel-heap sharing). Default 2:
+     # secure mode is HW-proven and the open default (m2 2026-11-08). NOT bit 0 (cleanup-v2):
+     # ours is defer-and-hold. build_id names the build. mkukfw --manifest reads both.
+-    features = int(os.environ.get("UK_FEATURES", "2"), 0)
++    features = int(os.environ.get("UK_FEATURES", str(ukernel.FEATURES)), 0)
+     # Feature bits 0-15 are host-visible and must be known to the driver; bits 16-31 are the
+     # microkernel's own build variants, which the driver accepts and ignores (m2-drm 25f9d54).
+     if ukernel.XFER_BANK_ALL:
+@@ -163,6 +173,12 @@ def main():
+         "entries": {k: v * 8 for k, v in offset.items()},    # byte offsets
+         "patches": {k: v * 8 for k, v in patches.items()},   # limm sites the loader fills
+     }
++    manifest["temps"] = temps(assemble.items)
++    if f"sgx{ukernel.ISA_CORE}" != ukernel.CORE_NAME:
++        manifest["isa"] = f"sgx{ukernel.ISA_CORE}"
++    if resolve.waits:
++        manifest["waits"] = {str(i): {"poll": "0x%x" % p, "mask": "0x%x" % m, "until": u}
++                             for i, p, m, u in resolve.waits}
+     with open(man, "w") as f:
+         json.dump(manifest, f, indent=2)
+     # a flat sidecar srvinit -o reads (plain text, fscanf-friendly): the entry
+diff --git a/ukernel/cores/sgx540.py b/ukernel/cores/sgx540.py
+new file mode 100644
+index 00000000..cfca4428
+--- /dev/null
++++ b/ukernel/cores/sgx540.py
+@@ -0,0 +1,48 @@
++# SPDX-License-Identifier: MIT
++"""Per-core microkernel configuration for the SGX540 rev 130 (Actions ATS3605).
++
++Every SGX540 rev 130 override against SGX545 here is backed by the GPL
++sgx540defs.h / sgxfeaturedefs.h / sgxerrata.h headers and hardware probes on
++XGB35 (Milestone 2A-2).
++"""
++from .sgx545 import *  # noqa: F401,F403
++
++CORE_NAME = "sgx540"
++ISA_CORE = 545
++MISC_CORE = 540
++
++# ---- identity (sgx540defs.h + XGB35) ----------------------------------
++CR_CORE_ID = 0x20
++CR_CORE_REVISION = 0x24
++
++# ---- clock gating and reset (sgx540defs.h) ---------------------------------
++CR_CLKGATECTL = 0x000
++CR_CLKGATESTATUS = 0x008
++CLKGATE_ISP_MASK = 0x3
++CLKGATE_ISP_AUTO = 0x2
++CLKGATESTATUS_ISP = 0x1
++CR_SOFT_RESET = 0x080
++SOFT_RESET_TA = 0x20000      # EUR_CR_SOFT_RESET_TA_RESET_MASK (BIT(17))
++
++# ---- BIF: one memory context (28-bit VA, DIR_LIST_BASE0 only) --------------
++MULTI_MEM_CONTEXTS = False
++CR_BIF_DIR_LIST_BASE1 = None
++CR_BIF_BANK0 = None
++FIX_HW_BRN_28889 = False     # rev 130 only lists FIX_HW_BRN_34028
++BIF_MEM_REQ_MASK = 0xff
++
++# ---- events, invalidations, and host interface (XGB35 verified) -------
++MULTI_EVENT_KICK = True      # host init kick uses EUR_CR_EVENT_KICK2 (0x0ac0)
++DCU_INVALID = 0              # EVENT_STATUS2 only has bits 0..4 on SGX540
++OTPM_CLEAR_WAITS = [(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR)]  # noqa: F405
++INV_DONE_TA = 0x03           # 0x138: PDS_INV0 (0x02) | PDS_INV_CSC (0x01)
++INV_DONE_3D = 0x05           # 0x138: PDS_INV1 (0x04) | PDS_INV_CSC (0x01)
++WAIT_BOUND = 0xffff          # bound bring-up waits so an unexpected bit never hangs EDM
++# SGX540 rev 130 CACHEL2/MADD caches ld.a.d [moe] even on CACHECONSISTENT pages;
++# bit 19 (f2_3) bypasses the GPU data cache for host-shared control blocks (docs/porting/cores/sgx540-xgb35.md).
++LDST_BYPASS = True
++DISPATCH_ISP_END_TILE = False  # 0x800000 ISP_END_TILE fires before PBE writeout finishes; only 0x40000 PIXELBE_END_RENDER completes 3D/transfer
++XFER_BIF_DRAIN = True          # settle BIF reads before restore_fw_pd() in xfer_done
++DEFER_BUSY_XFER = True         # defer k_transfer while SC_XFER != 0 so pipelined transfers never re-kick busy 3D
++XFER_KICK_LAST = True          # advance KCCBCTL and fence before writing CR_3D_KICK on single-context SGX540
++FEATURES = 0xC               # PVRSGX_UKFW_DONE_SEQ (0x4) | PVRSGX_UKFW_SINGLE_CONTEXT (0x8)
+diff --git a/ukernel/cores/sgx545.py b/ukernel/cores/sgx545.py
+index f9fb6d5d..332cded9 100644
+--- a/ukernel/cores/sgx545.py
++++ b/ukernel/cores/sgx545.py
+@@ -310,4 +310,47 @@ T3_CMD = [(0x4c4, 0), (0x4bc, 1), (0x4b8, 2), (0x404, 3), (0x408, 4), (0x414, 5)
+ # capture). Word 4 (depth/stencil block) is 0 in every capture.
+ # fixed transfer-start constants (the render's 0x63c=3 is 0 for a transfer; no PB)
+ T3_CONST = [(0x480, 0), (0x63c, 0), (0x43c, 1)]
++# start a transfer's 3D as the task's last register use (optional per-core)
++XFER_KICK_LAST = False
++# registers written 0 before each TA (none here)
++TA_ZERO = []
+ TRANSFERCMD_SHARED = 0xac     # ui32SharedCmdCCBOffset points here; command base is 0xac before
++
++# ---- per-core handler features (docs/porting/cores/) ------------------------
++# Each flag selects a path in ukernel.py's handlers; these are the SGX545 values,
++# and another core overrides only what differs. The defaults emit the code the
++# SGX545 always had, so its image stays byte-identical.
++MULTI_MEM_CONTEXTS = True    # BIF directory lists 1-15 + BANK0 routing. False: one
++                             # list (DIR_LIST_BASE0), switched per job
++MULTI_EVENT_KICK = True      # host side only: the host's init kick uses EVENT_KICK2
++FIX_HW_BRN_28889 = False     # never issue a BIF and a data-cache invalidate together
++WAIT_BOUND = 0               # 0: wait() spins; >0: give up after N polls and log
++WAIT_TIMEOUT_ID = 0x28       # control block +0xa0: the last wait that timed out
++WAIT_TIMEOUT_CT = 0x29       # control block +0xa4: how many waits timed out
++LDST_BYPASS = False          # bypass GPU data cache on ld.a.d/st.a.d ([moe f2_3])
++DISPATCH_ISP_END_TILE = True # dispatch 0x800000 ISP_END_TILE to pixel_done
++XFER_BIF_DRAIN = False       # settle BIF reads before restoring firmware PD in xfer_done
++DEFER_BUSY_XFER = False      # defer k_transfer while SC_XFER != 0
++PD_TABLE_SLOTS = 1024        # one-context cores: the host's read-only PD table
++INIT_DPM_CLEAR = [CR_DPM_LOADSEL, 0x630]
++ISA_CORE = 545               # sgx-asm -c sgx<ISA_CORE>
++
++# ---- clock gating, reset, BIF (EUR_CR byte offsets and fields) --------------
++CR_CLKGATECTL = 0x000
++CR_CLKGATESTATUS = 0x008
++CLKGATE_ISP_MASK = 0x3       # CLKGATECTL's ISP field (b0-1)
++CLKGATE_ISP_AUTO = 0x2       # ... set to clock-on-demand
++CLKGATESTATUS_ISP = 0x1      # CLKGATESTATUS's ISP bit (b0)
++CR_SOFT_RESET = 0x080
++SOFT_RESET_TA = 0x4          # SOFT_RESET b2
++CR_BIF_CTRL = 0xC00
++BIF_CTRL_FLUSH = 0x4
++BIF_CTRL_INVALDC = 0x8
++CR_BIF_DIR_LIST_BASE0 = 0xC84
++CR_BIF_DIR_LIST_BASE1 = 0xC38
++CR_BIF_BANK0 = 0xC78
++CR_BIF_MEM_REQ_STAT = 0xCA8
++BIF_MEM_REQ_MASK = 0x7ff
++OTPM_CLEAR_WAITS = [(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR),
++                    (CR_EVENT_STATUS2, 0x1000, CR_EVENT_HOST_CLEAR2)]
++FEATURES = 2                 # default PVRSGX_UKFW_* bits in the manifest
+diff --git a/ukernel/test_sgx540.py b/ukernel/test_sgx540.py
+new file mode 100644
+index 00000000..d8ad63e8
+--- /dev/null
++++ b/ukernel/test_sgx540.py
+@@ -0,0 +1,178 @@
++# SPDX-License-Identifier: MIT
++"""Offline checks of the SGX540 rev 130 microkernel image in the USSE emulator."""
++import json
++import os
++import re
++import subprocess
++import sys
++import tempfile
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++ROOT = os.path.join(HERE, "..")
++sys.path.insert(0, os.path.join(ROOT, "tools", "ukernel"))
++sys.path.insert(0, HERE)
++from emu import USSE, Mem, Regs  # noqa: E402
++from test_emu import patch_limm, CTLBLK, HOSTCTL, KCCBCTL  # noqa: E402
++from cores import sgx540 as C  # noqa: E402
++
++KCCB = 0x32000000
++KPD = 0x0abc0000
++CPD = 0x0def0000
++SLOT = 3
++PDTABLE = 0x32010000
++MISC = 0x32005000
++ABSENT = {
++    0x0c38: "DIR_LIST_BASE1",
++    0x0c78: "BANK0",
++    0x0ae8: "SGX545_EVENT_KICK2",
++}
++
++
++def load():
++    d = tempfile.mkdtemp()
++    binp = os.path.join(d, "sgx540.bin")
++    manp = os.path.join(d, "sgx540.json")
++    fwp = os.path.join(d, "sgx540_ukernel.bin")
++    env = dict(os.environ)
++    env.pop("SGX_CORE", None)
++    subprocess.run([sys.executable, os.path.join(HERE, "build.py"), "sgx540", binp, manp],
++                   check=True, stdout=subprocess.DEVNULL, env=env)
++    subprocess.run([
++        sys.executable, os.path.join(ROOT, "drm", "tools", "mkukfw.py"),
++        binp, "-o", fwp, "--manifest", manp, "--core-rev", "0x00010300",
++    ], check=True, stdout=subprocess.DEVNULL)
++    subprocess.run([
++        sys.executable, os.path.join(ROOT, "drm", "tools", "mkukfw.py"),
++        "--check", fwp,
++    ], check=True, stdout=subprocess.DEVNULL)
++    man = json.load(open(manp))
++    code = bytearray(open(binp, "rb").read())
++    patch_limm(code, man["patches"]["ctlblk"], CTLBLK)
++    patch_limm(code, man["patches"]["pdtable"], PDTABLE)
++    return bytes(code), man
++
++
++def machine(code, initialised=True):
++    mem, regs = Mem(), Regs()
++    u = USSE(code, base=0x30000000, mem=mem, regs=regs)
++    mem.wr(CTLBLK + 4 * C.SA_SELF, CTLBLK)
++    mem.wr(CTLBLK + 4 * C.SA_HOSTCTL, HOSTCTL)
++    mem.wr(CTLBLK + 4 * C.SA_KCCBCTL, KCCBCTL)
++    mem.wr(CTLBLK + 4 * C.SA_KCCB, KCCB)
++    mem.wr(HOSTCTL + 4 * C.HC_INIT, 1 if initialised else 0)
++    mem.wr(HOSTCTL + 4 * C.HC_TIMERCLK, 120000)
++    for i in range(C.PD_TABLE_SLOTS):
++        mem.wr(PDTABLE + 4 * i, KPD)
++    mem.wr(PDTABLE + 4 * SLOT, CPD)
++    regs.v[C.CR_BIF_DIR_LIST_BASE0] = KPD
++    return u, mem, regs
++
++
++def check_absent(regs, what):
++    bad = sorted({a for (_, a, _, _) in regs.log if a in ABSENT})
++    assert not bad, f"{what} touched SGX545-only registers: " + ", ".join(ABSENT[a] for a in bad)
++
++
++def queue(mem, cmd_type, cachectl=0, data0=0, data1=0):
++    mem.wr(KCCB + 4 * C.CMD_SERVICE, cmd_type)
++    mem.wr(KCCB + 4 * C.CMD_CACHECTL, cachectl)
++    mem.wr(KCCB + 4 * C.CMD_DATA0, data0)
++    mem.wr(KCCB + 4 * C.CMD_DATA1, data1)
++    mem.wr(KCCBCTL + 0, 1)
++    mem.wr(KCCBCTL + 4, 0)
++
++
++def event(u, man, regs, status=0, steps=200000):
++    regs.v[C.CR_EVENT_STATUS] = status
++    u.task(man["entries"]["event"] // 8, max_steps=steps)
++
++
++def test_static(man):
++    os.environ["SGX_CORE"] = "sgx540"
++    import importlib
++    import ukernel
++    importlib.reload(ukernel)
++    bad = []
++    bad_moe = []
++    for kind, text in ukernel.program().lines:
++        m = kind == "i" and re.match(r"(?:\(!?p\d\)\s*)?(str|ldr)\s.*#(\d+)", text)
++        if m and int(m.group(2)) * 4 in ABSENT:
++            bad.append(f"{text} ({ABSENT[int(m.group(2)) * 4]})")
++        if kind == "i" and ("ld.a.d " in text or "st.a.d " in text) and "[moe]" in text:
++            bad_moe.append(text)
++    assert not bad, "SGX540 image references SGX545-only registers: " + "; ".join(bad)
++    assert not bad_moe, "SGX540 ld/st missing [moe f2_3] cache bypass: " + "; ".join(bad_moe[:5])
++    assert man["core"] == "sgx540" and man["features"] == 0xC
++    assert set(man["patches"]) == {"ctlblk", "pdtable"}, man["patches"]
++    print(f"  static: {man['instructions']} insns, features={man['features']:#x}, mkukfw OK")
++
++
++def test_init(code, man):
++    u, mem, regs = machine(code, initialised=False)
++    event(u, man, regs)
++    assert mem.rd(HOSTCTL + 4 * C.HC_INIT) == 1
++    assert mem.rd(CTLBLK + 4 * C.SC_VERSION) == C.UK_VERSION
++    assert mem.rd(CTLBLK + 4 * C.SC_COMPLETED) == 0
++    assert regs.v.get(C.CR_EVENT_TIMER) == (120000 | C.EVENT_TIMER_ENABLE)
++    check_absent(regs, "init")
++    print("  init: HC_INIT=1, version, EVENT_TIMER armed, no absent regs OK")
++
++
++def test_noop_and_power(code, man):
++    u, mem, regs = machine(code, initialised=True)
++    queue(mem, 7)  # PVRSGX_KCMD_PROCESS_QUEUES / NULL job
++    event(u, man, regs)
++    assert mem.rd(KCCBCTL + 4) == 1
++    assert mem.rd(CTLBLK + 4 * C.SC_COMPLETED) == 1
++    assert any(op == "str" and a == C.CR_EVENT_STATUS and v == C.SW_EVENT for op, a, v, _ in regs.log)
++
++    queue(mem, C.CMD_POWER, data1=C.POWERCMD_POWEROFF)
++    event(u, man, regs)
++    assert mem.rd(HOSTCTL + 4 * C.HC_POWER) & 8
++    assert regs.v.get(C.CR_EVENT_TIMER) == 0
++    check_absent(regs, "noop+power")
++    print("  noop+power: done_seq=1, SW_EVENT raised, POWEROFF=1, timer=0 OK")
++
++
++def test_transfer_pd_switch(code, man):
++    u, mem, regs = machine(code, initialised=True)
++    ctx = 0x32020000
++    xccb = 0x32030000
++    xccbctl = 0x32040000
++    cmd = xccb
++    mem.wr(ctx + 4 * C.CTX_PD, SLOT)
++    mem.wr(ctx + 4 * C.CTX_CCB, xccb)
++    mem.wr(ctx + 4 * C.CTX_CCBCTL, xccbctl)
++    mem.wr(xccbctl + 4, 0)
++    queue(mem, C.CMD_TRANSFER, data1=ctx)
++    # Seed expected invalidate done bits so bounded waits return immediately
++    regs.v[0x138] = C.INV_DONE_3D
++    event(u, man, regs, status=0x04000000)
++    assert regs.v[C.CR_BIF_DIR_LIST_BASE0] == CPD, "transfer must switch list 0 to client PD"
++    assert mem.rd(CTLBLK + 4 * C.SC_XFER) == ctx
++    # Timer + ISP_END_TILE (0x800000) must NOT prematurely complete or switch PD
++    event(u, man, regs, status=0x20800000)
++    assert regs.v[C.CR_BIF_DIR_LIST_BASE0] == CPD, "ISP_END_TILE must not restore firmware PD"
++    assert mem.rd(CTLBLK + 4 * C.SC_XFER) == ctx
++    assert mem.rd(CTLBLK + 4 * C.SC_COMPLETED) == 0
++    # Complete transfer via PBE_END_RENDER (0x40000)
++    event(u, man, regs, status=0x40000)
++    assert regs.v[C.CR_BIF_DIR_LIST_BASE0] == KPD, "completion must restore firmware PD"
++    assert mem.rd(CTLBLK + 4 * C.SC_XFER) == 0
++    assert mem.rd(CTLBLK + 4 * C.SC_COMPLETED) == 1
++    check_absent(regs, "transfer")
++    print("  transfer pd switch: list 0 switched CPD -> KPD, done_seq=1 OK")
++
++
++def main():
++    print("sgx540 microkernel offline tests:")
++    code, man = load()
++    test_static(man)
++    test_init(code, man)
++    test_noop_and_power(code, man)
++    test_transfer_pd_switch(code, man)
++    print("all OK")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/ukernel/ukernel.py b/ukernel/ukernel.py
+index 1597ebc6..240e2e2d 100644
+--- a/ukernel/ukernel.py
++++ b/ukernel/ukernel.py
+@@ -148,16 +148,22 @@ CORE = os.environ.get("SGX_CORE", "sgx545")
+ _core = importlib.import_module("cores." + CORE)
+ globals().update({k: v for k, v in vars(_core).items() if not k.startswith("_")})
+ del _core
++CTX_DIR_LIST = CR_BIF_DIR_LIST_BASE1 if MULTI_MEM_CONTEXTS else CR_BIF_DIR_LIST_BASE0
++if OVERLAP and not MULTI_MEM_CONTEXTS:
++    raise SystemExit(f"UK_OVERLAP needs MULTI_MEM_CONTEXTS ({CORE} has one memory context)")
+ 
+ 
+ class Asm:
+     def __init__(self):
+         self.lines = []
++        self.waits = []
+ 
+     def label(self, name):
+         self.lines.append(("label", name))
+ 
+     def i(self, text):
++        if LDST_BYPASS and ("ld.a.d " in text or "st.a.d " in text) and "[moe]" in text:
++            text = text.replace("[moe]", "[moe f2_3]")
+         self.lines.append(("i", text))
+ 
+     def raw(self, hi, lo):
+@@ -229,6 +235,8 @@ class Asm:
+         The load offset field is 7 dwords wide, so when a table's offsets run
+         past 127 the pointer is rebased by `limm`+`imae` first (as the DDK
+         does), and the loads use offsets relative to that base."""
++        if not table:
++            return
+         minw = min(e[1] for e in table)
+         rebase = max(e[1] for e in table) > 127
+         src = base_reg
+@@ -262,17 +270,87 @@ class Asm:
+             self.i(f"limm r5, #{Asm._wl}")
+             self.st_sa(SA_SELF, 0x35, 5)
+         self.i(f"limm r6, #{mask}")
++        if WAIT_BOUND:
++            self.waits.append((Asm._wl, poll, mask, "set"))
++            self.i(f"limm r15, #{WAIT_BOUND}")      # r15: only the bounded wait uses it
+         self.label(lbl)
+         self.i(f"ldr r5, #{poll // 4}")
+         self.i("wdf")
+         self.i("and r5, r5, r6")
+         self.i(f"test.xor.ne p0, r5, r6")
+-        self.i(f"(p0) ba {lbl}")
++        if WAIT_BOUND:
++            self.i(f"(!p0) ba {lbl}_ok")
++            self.i("test.isubu16.ne p0, r15, r15, #1")
++            self.i(f"(p0) ba {lbl}")
++            self.timed_out(Asm._wl)
++            self.label(f"{lbl}_ok")
++        else:
++            self.i(f"(p0) ba {lbl}")
+         self.i(f"str #{ack // 4}, r6")
+         if WAIT_LOG:                                   # wait returned -> clear the id
+             self.i("limm r5, #0")
+             self.st_sa(SA_SELF, 0x35, 5)
+ 
++    def timed_out(self, wid):
++        """a bounded wait gave up: name it and count it in the control block (r5)"""
++        self.i(f"limm r5, #{wid}")
++        self.i(f"st.a.d r17, #{WAIT_TIMEOUT_ID}, r5 [moe]")
++        self.i(f"ld.a.d r5, r17, #{WAIT_TIMEOUT_CT} [moe]")
++        self.i("wdf")
++        self.i("imae r5, r5, #1, #1 [t2=u32]")
++        self.i(f"st.a.d r17, #{WAIT_TIMEOUT_CT}, r5 [moe]")
++        self.i("idf")
++        self.i("wdf")
++
++    def job_pd(self, dst, ctx):
++        """dst = the PD a one-context core loads for the HW context in r<ctx>."""
++        self.i(f"ld.a.d r{dst}, r{ctx}, #{CTX_PD} [moe]")
++        self.i("wdf")
++        self.i(f"limm r5, #{PD_TABLE_SLOTS - 1}")
++        self.i(f"and r{dst}, r{dst}, r5")
++        self.i(f"imae r{dst}, r{dst}, #4, r14 [t2=u32]")
++        self.i(f"ld.a.d r{dst}, r{dst}, #0 [moe]")
++        self.i("wdf")
++
++    def bif_settle(self):
++        """BRN_28889: wait until BIF_MEM_REQ_STAT shows no request outstanding."""
++        Asm._wl += 1
++        lbl = f"_wait{Asm._wl}"
++        self.waits.append((Asm._wl, CR_BIF_MEM_REQ_STAT, BIF_MEM_REQ_MASK, "clear"))
++        self.i(f"ldr r5, #{CR_BIF_CTRL // 4}")
++        self.i("wdf")
++        self.i(f"limm r15, #{WAIT_BOUND or 0xffff}")
++        self.label(lbl)
++        self.i(f"ldr r5, #{CR_BIF_MEM_REQ_STAT // 4}")
++        self.i("wdf")
++        self.i(f"limm r6, #{BIF_MEM_REQ_MASK}")
++        self.i("and r5, r5, r6")
++        self.i("test.and.eq p0, r5, r5")
++        self.i(f"(p0) ba {lbl}_ok")
++        self.i("test.isubu16.ne p0, r15, r15, #1")
++        self.i(f"(p0) ba {lbl}")
++        self.timed_out(Asm._wl)
++        self.label(f"{lbl}_ok")
++
++    _rl = 0
++
++    def restore_fw_pd(self):
++        """one-context cores: DIR_LIST_BASE0 = the firmware PD (PD table slot 0),
++        with an INVALDC, unless it already holds it. Uses r4, r5, p0."""
++        Asm._rl += 1
++        lbl = f"_fwpd{Asm._rl}"
++        self.i("ld.a.d r4, r14, #0 [moe]")
++        self.i(f"ldr r5, #{CR_BIF_DIR_LIST_BASE0 // 4}")
++        self.i("wdf")
++        self.i("test.xor.eq p0, r4, r5")
++        self.i(f"(p0) ba {lbl}")
++        self.i(f"str #{CR_BIF_DIR_LIST_BASE0 // 4}, r4")
++        self.i(f"limm r5, #{BIF_CTRL_INVALDC}")
++        self.i(f"str #{CR_BIF_CTRL // 4}, r5")
++        self.i("limm r5, #0")
++        self.i(f"str #{CR_BIF_CTRL // 4}, r5")
++        self.label(lbl)
++
+     def invalidate(self, inv_reg, done_mask):
+         """request a BIF/USE cache invalidate and wait for it (docs/UKERNEL.md
+         §6). inv_reg is the PDS invalidate for this side (TA 0xad0, 3D 0xad4);
+@@ -352,8 +430,9 @@ class Asm:
+         EUR_CR_EVENT_STATUS2 (TA bit 0, 3D bit 1). Without this the free list is
+         empty, the parameter buffer's pages-in-use stays 0 and the TA never runs
+         (docs/UKERNEL.md §6 "Load the free-list")."""
+-        self.i(f"limm r5, #{mode}")
+-        self.i(f"str #{CR_DPM_FL_MODE // 4}, r5")
++        if CR_DPM_FL_MODE is not None:
++            self.i(f"limm r5, #{mode}")
++            self.i(f"str #{CR_DPM_FL_MODE // 4}, r5")
+         self.i("limm r5, #1")
+         self.i(f"str #{kick_reg // 4}, r5")
+         self.wait(CR_EVENT_STATUS2, done_bit, CR_EVENT_HOST_CLEAR2)
+@@ -367,8 +446,8 @@ class Asm:
+         self.wait(CR_EVENT_STATUS, 0x240, CR_EVENT_HOST_CLEAR)
+         self.i("limm r5, #9")
+         self.i(f"str #{CR_OTPM // 4}, r5")             # OTPM invalidate + clear
+-        self.wait(CR_EVENT_STATUS, 0x100000, CR_EVENT_HOST_CLEAR)
+-        self.wait(CR_EVENT_STATUS2, 0x1000, CR_EVENT_HOST_CLEAR2)
++        for poll, mask, ack in OTPM_CLEAR_WAITS:
++            self.wait(poll, mask, ack)
+ 
+ 
+ def build(a):
+@@ -398,6 +477,8 @@ def build(a):
+                                                    # entry (writing it here wedges init). The
+                                                    # handlers therefore derive host-control / CCB
+                                                    # pointers from r17.
++    if not MULTI_MEM_CONTEXTS:
++        a.patch(14, "pdtable")                     # r14 = read-only PD table base
+     # init not done yet (ui32InitStatus == 0) -> init. host control = *(ctlblk + 1).
+     a.i(f"ld.a.d r2, r17, #{SA_HOSTCTL} [moe]")
+     a.i("wdf")
+@@ -416,8 +497,9 @@ def build(a):
+     # core (STATUS2=0x400, event re-entered 16+
+     # times, the kick never serviced). Clearing a bit that is not set is a
+     # no-op, so the acknowledge is unconditional and no handler reads it.
+-    a.i(f"limm r3, #{DCU_INVALID}")
+-    a.i(f"str #{CR_EVENT_HOST_CLEAR2 // 4}, r3")
++    if DCU_INVALID:
++        a.i(f"limm r3, #{DCU_INVALID}")
++        a.i(f"str #{CR_EVENT_HOST_CLEAR2 // 4}, r3")
+     # acknowledge the TA-finish (0x2000) and 3D-end (0x40000 pixel back-end,
+     # 0x800000 ISP end-of-tile) events in EUR_CR_EVENT_STATUS the same way: the
+     # dispatch() below only tests the r2 snapshot and branches, it never clears
+@@ -450,7 +532,8 @@ def build(a):
+     a.i(f"str #{CR_EVENT_HOST_CLEAR // 4}, r3")
+     a.dispatch(0x2000, "ta_finished")              # a TA finished
+     a.dispatch(0x40000, "pixel_done")              # pixel back-end: rendezvous half 1 (3D writeout)
+-    a.dispatch(0x800000, "pixel_done")             # ISP end of tile (same handler)
++    if DISPATCH_ISP_END_TILE:
++        a.dispatch(0x800000, "pixel_done")         # ISP end of tile (same handler)
+     a.dispatch(0x1, "free_done")                   # DPM 3D memory free: rendezvous half 2
+     a.dispatch(0x6, "k_oom")                        # DPM out of memory (MT 0x2 | GBL 0x4): pause + terminate
+     a.dispatch(0x1000, "k_oom_terminate")           # TA_TERMINATE after an OOM pause: the partial render
+@@ -482,7 +565,7 @@ def build(a):
+             # per-tick snapshot, last wins: the hang state as of the last tick
+             a.i(f"ldr r4, #{CR_EVENT_STATUS // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x37, 4)
+             a.i(f"ldr r4, #{CR_EVENT_STATUS2 // 4}"); a.i("wdf"); a.st_sa(SA_SELF, 0x38, 4)
+-            a.i("ldr r4, #%d" % (0x008 // 4)); a.i("wdf"); a.st_sa(SA_SELF, 0x39, 4)  # CLKGATESTATUS
++            a.i("ldr r4, #%d" % (CR_CLKGATESTATUS // 4)); a.i("wdf"); a.st_sa(SA_SELF, 0x39, 4)  # CLKGATESTATUS
+             a.i("ld.a.d r4, r17, #0x3b [moe]"); a.i("wdf")
+             a.i("imae r4, r4, #1, #1 [t2=u32]"); a.st_sa(SA_SELF, 0x3b, 4)  # tick counter
+         a.i("ba tmr_tick_check")                   # timer event: check for a coincident doorbell
+@@ -556,9 +639,8 @@ def build(a):
+     a.i(f"st.a.d r17, #{STAGE1_FLAG}, r0 [moe]")          # no stage-1 raise outstanding
+     a.i(f"st.a.d r17, #{STAGE1_SAVED_628}, r0 [moe]")
+     a.i(f"st.a.d r17, #{SLOT1_INIT}, r0 [moe]")           # slot 1's DPM control is whatever reset left: unset
+-    a.i(f"str #{CR_DPM_LOADSEL // 4}, r0")                # 0x65c = 0: clean DPM load-select, so a reset
+-    a.i(f"str #{0x630 // 4}, r0")                         # 0x630 = 0: and slot select, leave no stale
+-                                                          # OOM-shuffle state for the first post-reset 3D
++    for r in INIT_DPM_CLEAR:
++        a.i(f"str #{r // 4}, r0")
+     a.i(f"st.a.d r17, #{PB_TA_LOADED}, r0 [moe]")         # no PB free list loaded yet: an HWR
+     a.i(f"st.a.d r17, #{PB_3D_LOADED}, r0 [moe]")         # wiped the HW DPM, so force a reload
+     # Enable EUR_CR_EVENT_TIMER (0xacc) = host timer period | ENABLE, as the DDK does
+@@ -647,6 +729,15 @@ def build(a):
+     a.i(f"str #{0xc00 // 4}, r2")
+     a.i("limm r2, #0")
+     a.i(f"str #{0xc00 // 4}, r2")
++    if FIX_HW_BRN_28889:
++        a.i("test.and.eq p0, r4, #8")
++        a.i("(p0) ba cc_data")
++        a.i("limm r2, #8")
++        a.i("and r4, r4, r2")
++        a.i(f"st.a.d r6, #{CMD_CACHECTL}, r4 [moe]")
++        a.i("idf")
++        a.i("wdf")
++        a.i("ba kick_end")
+     a.i("ba cc_data")
+     a.label("cc_pt")
+     a.i("test.and.eq p0, r4, #1")                        # PT clear? -> data
+@@ -655,6 +746,15 @@ def build(a):
+     a.i(f"str #{0xc00 // 4}, r2")
+     a.i("limm r2, #0")
+     a.i(f"str #{0xc00 // 4}, r2")
++    if FIX_HW_BRN_28889:
++        a.i("test.and.eq p0, r4, #8")
++        a.i("(p0) ba cc_data")
++        a.i("limm r2, #8")
++        a.i("and r4, r4, r2")
++        a.i(f"st.a.d r6, #{CMD_CACHECTL}, r4 [moe]")
++        a.i("idf")
++        a.i("wdf")
++        a.i("ba kick_end")
+     a.label("cc_data")
+     a.i("test.and.eq p0, r4, #8")                        # DATA clear? -> dispatch
+     a.i("(p0) ba cc_done")
+@@ -1104,6 +1204,11 @@ def build(a):
+     a.i("wdf")
+     a.i("test.and.ne p0, r2, r2")                   # a render in flight -> defer
+     a.i("(p0) ba kick_end")
++    if DEFER_BUSY_XFER:
++        a.i(f"ld.a.d r2, r17, #{SC_XFER} [moe]")
++        a.i("wdf")
++        a.i("test.and.ne p0, r2, r2")               # a transfer already in flight -> defer
++        a.i("(p0) ba kick_end")
+     a.i("mov r16, r8 [mask=1]")                     # transfer context
+     a.i("ld.a.d r1, r16, #%d [moe]" % CTX_CCB)      # client CCB base
+     a.i("ld.a.d r2, r16, #%d [moe]" % CTX_CCBCTL)   # CCB control
+@@ -1111,9 +1216,12 @@ def build(a):
+     a.i("ld.a.d r3, r2, #1 [moe]")                  # read offset (bytes)
+     a.i("wdf")
+     a.i("imae r9, r3, #1, r1 [t2=u32]")             # r9 = transfer command base
+-    a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)       # context page directory
+-    a.i("wdf")
+-    a.i(f"str #{0xc38 // 4}, r4")                   # DIR_LIST_BASE1 = ctx PD (slot 1), list 0 (kernel PD) left intact
++    if MULTI_MEM_CONTEXTS:
++        a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)   # context page directory
++        a.i("wdf")
++    else:
++        a.job_pd(4, 16)                             # from the read-only PD table
++    a.i(f"str #{CTX_DIR_LIST // 4}, r4")            # ctx PD into directory list
+     # BIF directory-cache invalidate after the PD switch (EUR_CR_BIF_CTRL 0xc00 bit 3 =
+     # INVALDC), as do_ta does on its PD load. The transfer path omitted it, so a 2nd
+     # client's first transfer translated through the 1st client's cached list-1 PD entries
+@@ -1124,6 +1232,8 @@ def build(a):
+     a.i(f"str #{0xc00 // 4}, r5")
+     a.i("limm r5, #0")
+     a.i(f"str #{0xc00 // 4}, r5")                   # restore BIF_CTRL = 0
++    if FIX_HW_BRN_28889:
++        a.bif_settle()
+     a.invalidate(CR_PDS_INV1, INV_DONE_3D)
+     # transfer's 3D field (b22-26) into 0xa74: xfer cmd word 101
+     # (+0x194), masked replace like the render 3D field. r9 = transfer cmd base.
+@@ -1145,10 +1255,24 @@ def build(a):
+     # address (BANK0=0x0f, DIR_LIST_BASE0=idle, FAULT on 0x3e001000). We do
+     # NOT write the ctx PD into list 0 -- that clobbers the kernel PD the 3D/ISP/PBE read
+     # through and wedged srvinit (do_ta note); routing via BANK0 avoids that.
+-    a.i(f"limm r5, #{0x1111f if XFER_BANK_ALL else 0x101f}")
+-    a.i(f"str #{0xc78 // 4}, r5")                    # BIF_BANK0: TA/3D (or all DMs if XFER_BANK_ALL) -> list 1 (ctx PD)
+-    a.i(f"ldr r5, #{0xc78 // 4}")                    # read-back + fence
+-    a.i("wdf")
++    if MULTI_MEM_CONTEXTS:
++        a.i(f"limm r5, #{0x1111f if XFER_BANK_ALL else 0x101f}")
++        a.i(f"str #{0xc78 // 4}, r5")                # BIF_BANK0: TA/3D (or all DMs if XFER_BANK_ALL) -> list 1 (ctx PD)
++        a.i(f"ldr r5, #{0xc78 // 4}")                # read-back + fence
++        a.i("wdf")
++    if XFER_KICK_LAST:
++        a.i(f"ld.a.d r1, r17, #{SA_KCCBCTL} [moe]")
++        a.i("wdf")
++        a.i("ld.a.d r3, r1, #1 [moe]")
++        a.i("wdf")
++        a.i("imae r3, r3, #1, #1 [t2=u32]")
++        a.i("and r3, r3, #255")
++        a.i("st.a.d r1, #1, r3 [moe]")
++        a.i("idf")
++        a.i("wdf")
++        a.i("limm r5, #1")
++        a.i(f"str #{CR_3D_KICK // 4}, r5")
++        a.i("ba kick_idle_done")
+     a.i("limm r5, #1")
+     a.i(f"str #{CR_3D_KICK // 4}, r5")              # start the 3D
+     a.i("ba kick_adv")
+@@ -1345,10 +1469,10 @@ def build(a):
+     # it begins the scene clean (the DDK does this early, ddk-ref line 22).
+     a.i("test.and.eq p0, r13, r13")                 # render kick (r13 == 0)? skip
+     a.i("(p0) ba skip_ta_reset")
+-    a.i("limm r5, #4")
+-    a.i(f"str #{0x80 // 4}, r5")
++    a.i(f"limm r5, #{SOFT_RESET_TA}")
++    a.i(f"str #{CR_SOFT_RESET // 4}, r5")
+     a.i("limm r5, #0")
+-    a.i(f"str #{0x80 // 4}, r5")
++    a.i(f"str #{CR_SOFT_RESET // 4}, r5")
+     a.label("skip_ta_reset")
+     # remember context, command, and the pointers the 3D phase needs
+     a.i("ld.a.d r10, r9, #%d [moe]" % CMDTA_RD)     # render details
+@@ -1413,9 +1537,12 @@ def build(a):
+         a.i(f"str #{0xc38 // 4}, r4")               # real PD change (miss): load list 1
+         a.i("limm r7, #1")                          # and do the INVALDC
+     else:
+-        a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)
+-        a.i("wdf")
+-        a.i(f"str #{0xc38 // 4}, r4")               # BIF_DIR_LIST_BASE1 = client PD (slot 1)
++        if MULTI_MEM_CONTEXTS:
++            a.i("ld.a.d r4, r16, #%d [moe]" % CTX_PD)
++            a.i("wdf")
++        else:
++            a.job_pd(4, 16)
++        a.i(f"str #{CTX_DIR_LIST // 4}, r4")        # ctx PD into directory list
+     a.label("skip_bif_pd")
+     if OVERLAP:
+         # PRESERVE the 3D nibble (BANK0 b12-15). On a host kick arriving while a previous render's 3D is still
+@@ -1429,9 +1556,10 @@ def build(a):
+         a.i("and r5, r5, r6")
+         a.i("limm r6, #0x1f")
+         a.i("or r5, r5, r6")
+-    else:
++    elif MULTI_MEM_CONTEXTS:
+         a.i("limm r5, #0x1f")                       # BIF_BANK0: EDM=list 15, TA=list 1
+-    a.i(f"str #{0xc78 // 4}, r5")
++    if MULTI_MEM_CONTEXTS:
++        a.i(f"str #{0xc78 // 4}, r5")
+     # directory-cache invalidate (INVALDC): first kick only, and under OVERLAP only on a real PD
+     # change (r7 set above) -- never under a live 3D on a PD hit (the queued-kick fix).
+     if OVERLAP:
+@@ -1443,6 +1571,8 @@ def build(a):
+     a.i(f"str #{0xc00 // 4}, r5")
+     a.i("limm r5, #0")
+     a.i(f"str #{0xc00 // 4}, r5")
++    if FIX_HW_BRN_28889:
++        a.bif_settle()
+     a.label("skip_bif_invaldc")
+     a.invalidate(CR_PDS_INV0, INV_DONE_TA)
+     # 0xa74's TA-flags field (b27-31) is written below, read-modify-write so
+@@ -1476,6 +1606,7 @@ def build(a):
+     a.label("skip_pb_fl")
+     # TE / macrotile / screen layout from the command tail
+     a.program(9, TA_TE)
++    a.consts([(reg, 0) for reg in TA_ZERO])
+     # 0xa74's TA field (b27-31) = the command's flags word (cmd+0x14), as the DDK
+     # writes it after the TE registers and before the kick (ddk-ref;
+     # STATE.md cmd+0x14 = 0x50000000 when kick flag 0x2000000 is clear). Masked
+@@ -2074,10 +2205,11 @@ def build(a):
+     # 0x101f, bg pulse 0x1011->0x101f, c84 never touched.
+     # BANK0: route the 3D requestor to list 1 (the client PD) -- the render needs this
+     # whether or not the EDM writes the bgblock below.
+-    a.i("limm r5, #0x101f")                           # BANK0: EDM=15, TA=1, 3D -> list 1
+-    a.i(f"str #{0xc78 // 4}, r5")
+-    a.i(f"ldr r5, #{0xc78 // 4}")                     # read-back + fence
+-    a.i("wdf")
++    if MULTI_MEM_CONTEXTS:
++        a.i("limm r5, #0x101f")                           # BANK0: EDM=15, TA=1, 3D -> list 1
++        a.i(f"str #{0xc78 // 4}, r5")
++        a.i(f"ldr r5, #{0xc78 // 4}")                     # read-back + fence
++        a.i("wdf")
+     # Background-object PDS block. The EDM writes bgblock[0..2] into the CLIENT PD, which
+     # needs a transient EDM->list-1 pulse (0x1011) -- but that routes the EDM's own
+     # instruction fetch onto the client PD and faults it under secure/no-share
+@@ -2105,19 +2237,21 @@ def build(a):
+     a.i("imae r6, r7, #4, r6 [t2=u32]")               # list base + 4*index
+     a.i("ld.a.d r6, r6, #0 [moe]")                    # word2 (bg PDS primary)
+     a.i("wdf")
+-    a.i("limm r5, #0x1011")                           # BANK0: EDM -> list 1 for the bg stores
+-    a.i(f"str #{0xc78 // 4}, r5")
+-    a.i(f"ldr r5, #{0xc78 // 4}")                     # read-back + fence
+-    a.i("wdf")
++    if MULTI_MEM_CONTEXTS:
++        a.i("limm r5, #0x1011")                           # BANK0: EDM -> list 1 for the bg stores
++        a.i(f"str #{0xc78 // 4}, r5")
++        a.i(f"ldr r5, #{0xc78 // 4}")                     # read-back + fence
++        a.i("wdf")
+     a.i("st.a.d r2, #0, r3 [moe]")                    # bgblock[0] = cmd+0x08
+     a.i("st.a.d r2, #1, r4 [moe]")                    # bgblock[1] = cmd+0x0c
+     a.i("st.a.d r2, #2, r6 [moe]")                    # bgblock[2] = list word
+     a.i("idf")
+     a.i("wdf")
+-    a.i("limm r5, #0x101f")                           # BANK0: EDM -> list 15, 3D stays list 1
+-    a.i(f"str #{0xc78 // 4}, r5")
+-    a.i(f"ldr r5, #{0xc78 // 4}")
+-    a.i("wdf")
++    if MULTI_MEM_CONTEXTS:
++        a.i("limm r5, #0x101f")                           # BANK0: EDM -> list 15, 3D stays list 1
++        a.i(f"str #{0xc78 // 4}, r5")
++        a.i(f"ldr r5, #{0xc78 // 4}")
++        a.i("wdf")
+     a.label("skip_bgblock")
+     # arm the completion rendezvous: this render is not done until BOTH the 3D writeout
+     # (pixel_done, 0x40000 + ISP idle) and the DPM free (free_done, 0x1) have happened.
+@@ -2152,16 +2286,16 @@ def build(a):
+     # ISP-idle rendezvous: if CLKGATECTL&3==2 (clock-on-demand; 0xA6AA,
+     # so always), poll CLKGATESTATUS (0x008) bit 0 until it reads 0. Bounded,
+     # so a stuck clock can never wedge the EDM; after the bound we proceed anyway.
+-    a.i(f"ldr r5, #{0x0 // 4}")                        # EUR_CR_CLKGATECTL
++    a.i(f"ldr r5, #{CR_CLKGATECTL // 4}")              # EUR_CR_CLKGATECTL
+     a.i("wdf")
+-    a.i("limm r7, #3"); a.i("and r5, r5, r7")
+-    a.i("limm r7, #2"); a.i("test.xor.ne p0, r5, r7") # &3 != 2 -> no ISP wait
++    a.i(f"limm r7, #{CLKGATE_ISP_MASK}"); a.i("and r5, r5, r7")
++    a.i(f"limm r7, #{CLKGATE_ISP_AUTO}"); a.i("test.xor.ne p0, r5, r7") # &mask != auto -> no ISP wait
+     a.i("(p0) ba pixel_isp_done")
+     a.i("limm r6, #0")                                 # spin counter
+     a.label("pixel_isp_loop")
+-    a.i(f"ldr r5, #{0x8 // 4}")                        # EUR_CR_CLKGATESTATUS
++    a.i(f"ldr r5, #{CR_CLKGATESTATUS // 4}")           # EUR_CR_CLKGATESTATUS
+     a.i("wdf")
+-    a.i("limm r7, #1"); a.i("and r5, r5, r7")         # ISP clock bit
++    a.i(f"limm r7, #{CLKGATESTATUS_ISP}"); a.i("and r5, r5, r7")         # ISP clock bit
+     a.i("test.and.eq p0, r5, r5")                     # bit 0 == 0 -> ISP idle
+     a.i("(p0) ba pixel_isp_done")
+     if OVERLAP:
+@@ -2342,6 +2476,8 @@ def build(a):
+     a.i(f"st.a.d r17, #{SC_OOM}, r4 [moe]")           # clear SC_OOM
+     a.i(f"st.a.d r17, #{SC_OOM_PENDING}, r4 [moe]")   # any queued overlap is moot: the scene finished
+     a.label("render_complete_normal")
++    if not MULTI_MEM_CONTEXTS:
++        a.restore_fw_pd()                           # before the first completion write
+     if OVERLAP:
+         a.i(f"ld.a.d r0, r17, #{TD_RD} [moe]")   # the completing 3D's render details (SC_RD may now be N+1's TA)
+     else:
+@@ -2471,6 +2607,10 @@ def build(a):
+     # the transfer's SGXMKIF_TRANSFERCMD_SHARED is the next increment; docs/TEX.md.)
+     # ======================================================================
+     a.label("xfer_done")
++    if XFER_BIF_DRAIN:
++        a.bif_settle()
++    if not MULTI_MEM_CONTEXTS:
++        a.restore_fw_pd()                           # before the first completion write (keeps r1)
+     a.i("ld.a.d r5, r1, #%d [moe]" % CTX_CCB)            # transfer context CCB base
+     a.i("ld.a.d r2, r1, #%d [moe]" % CTX_CCBCTL)         # CCB control
+     a.i("wdf")
+@@ -2510,6 +2650,9 @@ def build(a):
+     a.label("xfer_dstsync_done")
+     a.i("limm r4, #%d" % TRANSFERCMD_BYTES)
+     a.i("imae r3, r4, #1, r3 [t2=u32]")                  # read offset += command size
++    if not MULTI_MEM_CONTEXTS:
++        a.i("limm r4, #0xffff")
++        a.i("and r3, r3, r4")                            # wrap within CCB_RING (0x10000)
+     a.i("st.a.d r2, #1, r3 [moe]")                       # advance the CCB read offset
+     a.i("limm r4, #0")
+     a.i("st.a.d r1, #%d, r4 [moe]" % CTX_XFER0)          # clear ctx in-flight fields
+@@ -2531,6 +2674,8 @@ def build(a):
+     a.i("idf")
+     a.i("wdf")
+     a.label("raise_host_irq")
++    if not MULTI_MEM_CONTEXTS:
++        a.restore_fw_pd()                           # and on the idle path, in case
+     a.i(f"limm r0, #{SW_EVENT}")
+     a.i(f"str #{CR_EVENT_STATUS // 4}, r0")        # raise the host IRQ
+     # After a completion (render_complete/xfer_done just cleared SC_INFLIGHT/SC_XFER),

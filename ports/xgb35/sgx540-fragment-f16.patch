@@ -1,0 +1,25 @@
+--- a/src/gallium/drivers/sgx/sgx_program.c
++++ b/src/gallium/drivers/sgx/sgx_program.c
+@@ -3487,7 +3487,8 @@
+    /* SGX540, like SGX530, lacks the SGX545 per-instruction MOE increments. */
+    if (screen->core->host_tiled || legacy_alu) {
+       opts.sgx530 = true;
+-      opts.f16 = opts.fs_mediump = false;
++      opts.f16 = legacy_alu && !vertex && getenv("SGX_TEST_SGX540_FS_F16");
++      opts.fs_mediump = false;
+       opts.f16_samples = opts.dep_f16_samples = false;
+       opts.pds_samples_alone = false;
+       opts.split_phases = false;
+--- a/src/sgx/compiler/sgx_compile.c
++++ b/src/sgx/compiler/sgx_compile.c
+@@ -7766,7 +7766,8 @@
+       x.skipinv = true;
+    if (i->pred)
+       x.pred = i->pred;
+-   if (c->opts->sgx530 && (form == SGX_OP_FMAD16 || form == SGX_OP_EFO ||
++   if (c->opts->sgx530 && ((!c->opts->f16 && (form == SGX_OP_FMAD16 || fmt)) ||
++                           form == SGX_OP_EFO ||
+                            form == SGX_OP_FDUAL || form == SGX_OP_FSQRT ||
+-                           form == SGX_OP_FSIN || form == SGX_OP_FCOS || fmt)) {
++                           form == SGX_OP_FSIN || form == SGX_OP_FCOS)) {
+       sgx_fail(c, "%s: not on the SGX530 yet", sgx_form_name(form));

@@ -6,10 +6,16 @@
 
 ---
 
-# Linux 7.x · Mesa
+## Linux 7.3.3 and Mesa
 
-This branch is reserved for the Linux 7.x · Mesa source tree. Only this overview is published.
+[SGX540 patch](sgx540.patch) · [XGB35 integration](ports/xgb35/) · [Platform sources](support/) · [KMS and EGL](include/openatm-kms-egl.h)
 
-Device-specific installation and recovery guides belong on the handheld pages.
+The patch covers DRM, Mesa and the open SGX microkernel. Apply it in a clean [powervr_sgx checkout](https://github.com/The1TrueJoe/powervr_sgx/tree/90091281c91c647acf70978515b95ebb3d50e1ed) at the revision below. The support directories preserve the origins of drivers reused for Linux 7.3.3. The board directory also contains optional experiments, not a series to apply wholesale. Hardware bring-up is ongoing.
 
-[Back to the project index](https://github.com/listyque/OpenATM/tree/main)
+```sh
+git checkout 90091281c91c647acf70978515b95ebb3d50e1ed
+git apply --check /path/to/sgx540.patch
+git apply /path/to/sgx540.patch
+```
+
+[OpenATM](https://github.com/listyque/OpenATM/tree/main)

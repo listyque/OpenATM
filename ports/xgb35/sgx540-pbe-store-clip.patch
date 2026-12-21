@@ -1,0 +1,14 @@
+--- a/src/gallium/winsys/sgx/drm/sgx_frame530.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame530.c
+@@ -663,6 +663,11 @@
+       return 0;
+    pbe[0] = 0;
+    pbe[1] = (c->rt->h - 1) << 12 | (c->rt->w - 1);
++   /* Profile color stores with the same ISP work. The probe reads the center. */
++   if (getenv("SGX_TEST_SGX540_CENTER_STORE")) {
++      uint32_t center = (c->rt->h / 2) << 12 | (c->rt->w / 2);
++      pbe[0] = pbe[1] = center;
++   }
+    pbe[2] = 0x8000;
+    pbe[3] = t->va & ~3u;
+    pbe[4] = (t->stride - 1) >> 1;

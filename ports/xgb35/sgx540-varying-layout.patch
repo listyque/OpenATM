@@ -1,0 +1,34 @@
+--- a/src/gallium/drivers/sgx/sgx_program.c
++++ b/src/gallium/drivers/sgx/sgx_program.c
+@@ -3398,5 +3398,11 @@
+       }
+    }
++   /* An SGX540 texture-coordinate output always carries U and V.
++    * A scalar varying needs a second slot in the vertex output record. */
++   if (screen->core->id == 0x0114 && getenv("SGX_TEST_SGX540_ALU"))
++      for (unsigned s = 0; s < SGX_MAX_SETS; s++)
++         if (vary.set_comps[s] == 1)
++            vary.set_comps[s] = 2;
+    so->reads_pointcoord =
+       nir->info.stage == MESA_SHADER_FRAGMENT && vary.point_size;
+    if (!so->vary)
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -2834,4 +2834,16 @@
+       blk[n - 1] = 0x00088000u;
+-   blk[n++] = vs->tsp_sizes; /* TSP0, TSP1: the vertex program's */
++   uint32_t tsp_sizes = vs->tsp_sizes;
++   if (c->draw_540.index_list) {
++      tsp_sizes = 0;
++      for (unsigned shift = 0; shift < 30; shift += 3) {
++         unsigned dim = (vs->tsp_sizes >> shift) & 7;
++         /* The descriptor holds SGX545 dimension codes for validation.
++          * SGX540 uses independent flags for the UV pair, S and T. */
++         if (dim)
++            tsp_sizes |= (1u | (dim == 3 || dim == 5 ? 2u : 0u) |
++                          (dim >= 4 ? 4u : 0u)) << shift;
++      }
++   }
++   blk[n++] = tsp_sizes;
+    blk[n++] = vs->tsp_prec | d->tsp_f16;
+    if (vs->out_dwords == 9 && test_state_field(c, 64)) {

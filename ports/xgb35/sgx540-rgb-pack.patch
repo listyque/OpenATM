@@ -1,0 +1,68 @@
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -2136,4 +2136,11 @@
+                          0x20038001u, &blk[n - 3]))
+       return -ENOMEM;
++   /* A first full colour clear overwrites the entire background. Reuse
++    * its immutable primary and secondary programs, keeping the BG control. */
++   if (c->dev->core->id == 0x0114 && !c->draws && (wmask & 15) == 15 &&
++       (c->draw_540.flat_flags & 1) && getenv("SGX_TEST_CLEAR_BG")) {
++      c->bg_pds[0] = blk[n - 3];
++      c->bg_pds[2] = blk[n - 1];
++   }
+    region_clip(&blk[n], 0, s->n.xt - 1, 0, s->n.yt - 1); /* the whole surface */
+    n += 2;
+@@ -3363,6 +3370,51 @@
+    if (visible)
+       put(w, &n, ST_VISIBLE_LO, ST_VISIBLE_HI);
+-   put_code(w, &n, code, count);
+-   n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa);
++   /* Legacy SGX540 USE. Recognize an opaque in-place RGB scale followed
++    * by alpha=1 and two scaled BGRA packs. No shader or constant hashes.
++    * Only straight-line, single-phase shaders without feedback or blending. */
++   const char *mode = getenv("SGX_TEST_EFO_PACK");
++   bool packed = false;
++   if (mode && c->dev->core->id == 0x0114 && !n && !masked && !visible &&
++       (!blend || !blend->blend) && !code1 && count >= 6 && color_pa < 124) {
++      const uint64_t *t = code + count - 6;
++      unsigned pa[3], factor = (t[0] >> 7) & 127, alpha = (t[3] >> 21) & 127;
++      bool ok = factor < 124 && alpha < 124;
++      for (unsigned j = 0; j < count - 6; j++)
++         if ((code[j] >> 59) == 31 && ((code[j] >> 52) & 7) == 0)
++            ok = false; /* flow control */
++      for (unsigned j = 0; j < 3; j++) {
++         pa[j] = (t[j] >> 14) & 127;
++         ok &= pa[j] < 124 && pa[j] != factor && pa[j] != alpha &&
++               t[j] == (0x00a1000e90000030ull | pa[j] << 21 | pa[j] << 14 | factor << 7);
++      }
++      ok &= pa[0] != pa[1] && pa[0] != pa[2] && pa[1] != pa[2] &&
++            t[3] == (0x2883100260001a00ull | alpha << 21) &&
++            t[4] == (0x40801c1aa0040000ull | color_pa << 21 | pa[1] << 7 | pa[0]) &&
++            t[5] == (0x40801c26a0040000ull | color_pa << 21 | pa[2] << 7 | alpha);
++      if (ok) {
++         bool pair = mode[0] == '1' && (count & 1);
++         put_code(w, &n, code, count - 6);
++         if (pair) {
++            /* B first. Legacy MSRC=0 multiplies S0 by S1 and S2.
++             * Even EFO and odd pack share I0/I1 within one issue pair.
++             * A0 goes to the now dead R input. */
++            put_code(w, &n, t + 2, 1);
++            put(w, &n, 0xa0000000u | pa[0] << 21 | factor << 14 |
++                       pa[0] << 7 | pa[1], 0x38ab0606u);
++            put(w, &n, 0xf0040080u, 0x40831c19u);
++         } else {
++            put_code(w, &n, t, 3);
++            put(w, &n, 0xa0040000u | pa[1] << 7 | pa[0], 0x40801c19u);
++         }
++         /* Pack B and constant one directly to o0, ending the program. */
++         put(w, &n, 0x90040034u | pa[2] << 7, 0x40851c25u);
++         mesa_logw("SGX540 RGB pack pair=%u instructions=%u->%u", pair, count + 1, n);
++         packed = true;
++      }
++   }
++   if (!packed) {
++      put_code(w, &n, code, count);
++      n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa);
++   }
+    va = sgxws_usse_upload(c, false, w, n, NULL, 0);
+    free(w);

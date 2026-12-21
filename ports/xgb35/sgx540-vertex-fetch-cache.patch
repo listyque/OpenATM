@@ -1,0 +1,194 @@
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.h
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.h
+@@ -268,6 +268,13 @@
+       uint32_t va, rows, task_w0, task_w1;
+       unsigned count;
+    } last_plain_pixel;
++   struct {
++      struct sgxws_fetch inputs[SGXWS_MAX_FETCH];
++      uint32_t va, rows, vs;
++      unsigned count;
++   } last_vertex_fetch;
++   bool cache_vertex_fetch;
++   unsigned fetch_cache_hits;
+    uint64_t draw_input_ns, draw_pixel_ns, draw_uniform_ns, draw_vertex_ns;
+    uint64_t ns_fence_wait; /* fences waited for (sgxws_wait_seq) */
+    uint64_t ns_flush, ns_cmd, ns_sync_wait; /* all of sgxws_flush; the command;
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -1098,6 +1098,8 @@
+       const char *mode = getenv("SGX_TEST_ISP_540_FORMAT");
+       c->pixel_mode_540 = mode ? strtoul(mode, NULL, 0) : 0;
+       c->pixel_tasks_540 = getenv("SGX_TEST_ISP_540_TASKS") != NULL;
++      c->cache_vertex_fetch = !getenv("SGX_TEST_NO_VERTEX_FETCH_CACHE") &&
++                              !getenv("SGX_TEST_CUBES_FETCH_TRACE");
+       c->cache_plain_pixel = c->pixel_tasks_540 && !getenv("SGX_TEST_NO_PLAIN_PDS_CACHE");
+    }
+    c->priority = priority;
+@@ -1669,6 +1671,7 @@
+    c->ta_kicks = c->seg_draws = 0;
+    c->last_blk_n = c->last_u_va = 0;
+    c->last_plain_pixel.va = 0;
++   c->last_vertex_fetch.va = 0;
+    c->n_ubo_copy = c->ubo_copy_next = 0;
+    c->n_use = 0;
+    c->bias_set = false;
+@@ -1910,42 +1913,15 @@
+ /* A draw: index list + vertex fetch program (STATE.md section 2; PDS.md,
+  * program forms): per stride a MUL16 of the index into ds1[0x32],
+  * then each DMA adds it to its address; the defaults DMA plainly. */
+-static void
+-vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
+-          const struct sgxws_fetch *f, unsigned nf, uint32_t vs,
+-          uint32_t in_dwords, uint32_t out_dwords, uint32_t temps, uint32_t vpt)
++static uint32_t
++emit_vertex_fetch(struct sgxws_ctx *c, const struct sgxws_fetch *f, unsigned nf,
++                  uint32_t vs, uint32_t temps, unsigned trc, unsigned fetch_flags,
++                  unsigned profile_fields, bool attributes_probe, uint32_t *rows,
++                  unsigned *code_words)
+ {
+    struct pds p = {0};
+-   uint32_t rows, va, batch = 16, row = 0, nstride = 0, last = ~0u;
+-
+-   const char *test_fetch = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_VTX_FETCH") : NULL;
+-   unsigned fetch_flags = test_fetch ? strtoul(test_fetch, NULL, 0) : 0;
+-   const char *fault_stage = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_FETCH_PROBE") : NULL;
+-   const bool attributes_probe = fault_stage && !strcmp(fault_stage, "attributes");
++   uint32_t row = 0, nstride = 0, last = ~0u;
+    const uint32_t unmapped_va = 0x001f0000u;
+-   const bool index_540 = c->dev->core->id == 0x0114 && getenv("SGX_TEST_INDEX_540");
+-   const bool shared_regs = index_540 && getenv("SGX_TEST_VS_SHARED_REGS");
+-   const char *test_batch = shared_regs ? getenv("SGX_TEST_VS_SHARED_BATCH") : NULL;
+-   const char *profile = index_540 ? getenv("SGX_TEST_VTX_PROFILE") : NULL;
+-   unsigned profile_fields = profile ? strtoul(profile, NULL, 0) : 1;
+-
+-   if (index_540) {
+-      batch = 8;
+-      if (test_batch)
+-         batch = CLAMP(strtoul(test_batch, NULL, 0), 1, 8);
+-      vpt = MIN2(vpt, 12);
+-      if (profile_fields & 1)
+-         vpt = MAX2(1u, MIN2(vpt, 64u / align(out_dwords, 4)));
+-   }
+-
+-   if (fault_stage && !strcmp(fault_stage, "indices"))
+-      idx = unmapped_va;
+-
+-   if (c->dev->core->id == 0x0114 && getenv("SGX_TEST_VDM_STATE_ONLY"))
+-      return;
+-   if (fetch_flags & 8)
+-      vpt = MIN2(vpt, 4);
+-
+    for (unsigned i = 0; i < nf && !(fetch_flags & 16); i++, row++) {
+       if (f[i].stride != last || (profile_fields & 2)) {
+          pds_d1(&p, 2 * nstride, f[i].stride);
+@@ -1967,8 +1943,6 @@
+       }
+    }
+    bool legacy_use = c->dev->core->id == 0x0114;
+-   bool use_trc = shared_regs ? !getenv("SGX_TEST_VS_SHARED_NO_TRC") : getenv("SGX_TEST_VS_TEMPS") != NULL;
+-   unsigned trc = legacy_use && use_trc ? temps : 0;
+    unsigned task_ds1 = (profile_fields & 2) && nstride > 1 ? nstride - 2 : 0;
+    pds_d0(&p, 2 * row, doutu_w0(c, vs, true, legacy_use ? 0 : temps) |
+                         (legacy_use && !(fetch_flags & 1) ? (1u << 21) : 0));
+@@ -1977,18 +1951,84 @@
+       pds_d1(&p, 2 * task_ds1 + 1, trc >> 5);
+    CODE(&p, pds_movs(fetch_flags & 2 ? MV : MV_CC3, row, task_ds1, 0, 1, 3, 3, DOUTU));
+    CODE(&p, pds_halt());
+-   va = pds_emit(&c->pds_vtx, &p, &rows);
++   *code_words = p.nc;
++   return pds_emit(&c->pds_vtx, &p, rows);
++}
++
++static void
++vdm_fetch(struct sgxws_ctx *c, uint32_t prim, uint32_t count, uint32_t idx,
++          const struct sgxws_fetch *f, unsigned nf, uint32_t vs,
++          uint32_t in_dwords, uint32_t out_dwords, uint32_t temps, uint32_t vpt)
++{
++   uint32_t rows, va, batch = 16;
++
++   const char *test_fetch = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_VTX_FETCH") : NULL;
++   unsigned fetch_flags = test_fetch ? strtoul(test_fetch, NULL, 0) : 0;
++   const char *fault_stage = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_FETCH_PROBE") : NULL;
++   const uint32_t unmapped_va = 0x001f0000u;
++   const bool index_540 = c->dev->core->id == 0x0114 && getenv("SGX_TEST_INDEX_540");
++   const bool shared_regs = index_540 && getenv("SGX_TEST_VS_SHARED_REGS");
++   const char *test_batch = shared_regs ? getenv("SGX_TEST_VS_SHARED_BATCH") : NULL;
++   const char *profile = index_540 ? getenv("SGX_TEST_VTX_PROFILE") : NULL;
++   unsigned profile_fields = profile ? strtoul(profile, NULL, 0) : 1;
++
++   if (index_540) {
++      batch = 8;
++      if (test_batch)
++         batch = CLAMP(strtoul(test_batch, NULL, 0), 1, 8);
++      vpt = MIN2(vpt, 12);
++      if (profile_fields & 1)
++         vpt = MAX2(1u, MIN2(vpt, 64u / align(out_dwords, 4)));
++   }
++
++   if (fault_stage && !strcmp(fault_stage, "indices"))
++      idx = unmapped_va;
++
++   if (c->dev->core->id == 0x0114 && getenv("SGX_TEST_VDM_STATE_ONLY"))
++      return;
++   if (fetch_flags & 8)
++      vpt = MIN2(vpt, 4);
++
++   bool use_trc = shared_regs ? !getenv("SGX_TEST_VS_SHARED_NO_TRC") : getenv("SGX_TEST_VS_TEMPS") != NULL;
++   unsigned trc = c->dev->core->id == 0x0114 && use_trc ? temps : 0;
++   bool use_cache = c->cache_vertex_fetch && index_540 && fetch_flags == 1 &&
++                    !profile && !fault_stage && !shared_regs && !use_trc;
++   size_t inputs_bytes = nf * sizeof(*f);
++   unsigned code_words = 0;
++
++   /* Resolved fetch descriptors are packed, so byte equality covers every
++    * address and format. The uploaded program is live in this frame's ring. */
++   static_assert(sizeof(struct sgxws_fetch) == 12, "vertex fetch descriptor has padding");
++   if (use_cache && c->last_vertex_fetch.va && c->last_vertex_fetch.vs == vs &&
++       c->last_vertex_fetch.count == nf &&
++       !memcmp(c->last_vertex_fetch.inputs, f, inputs_bytes)) {
++      va = c->last_vertex_fetch.va;
++      rows = c->last_vertex_fetch.rows;
++      c->fetch_cache_hits++;
++   } else {
++      bool attributes_probe = fault_stage && !strcmp(fault_stage, "attributes");
++
++      va = emit_vertex_fetch(c, f, nf, vs, temps, trc, fetch_flags, profile_fields,
++                             attributes_probe, &rows, &code_words);
++      if (use_cache) {
++         c->last_vertex_fetch.va = va;
++         c->last_vertex_fetch.rows = rows;
++         c->last_vertex_fetch.vs = vs;
++         c->last_vertex_fetch.count = nf;
++         memcpy(c->last_vertex_fetch.inputs, f, inputs_bytes);
++      }
++   }
+    if (c->dev->core->id == 0x0114 && c->draws == 1 &&
+        getenv("SGX_TEST_CUBES_FETCH_TRACE")) {
+       const uint32_t *words = (const uint32_t *)((const uint8_t *)c->pds_vtx.bo.map +
+                                                va - c->pds_vtx.bo.va);
+       mesa_logi("sgx: vertex fetch idx=%#x count=%u pds=%#x rows=%u code=%u "
+                 "pa=%u out=%u temps=%u partition=%u",
+-                idx, count, va, rows, p.nc, in_dwords, out_dwords, temps, vpt);
++                idx, count, va, rows, code_words, in_dwords, out_dwords, temps, vpt);
+       for (unsigned i = 0; i < nf; i++)
+          mesa_logi("sgx: fetch[%u] va=%#x stride=%u dwords=%u reg=%u defaults=%u",
+                    i, f[i].va, f[i].stride, f[i].dwords, f[i].reg, f[i].defaults);
+-      for (unsigned i = 0; i < rows * 4 + p.nc; i++)
++      for (unsigned i = 0; i < rows * 4 + code_words; i++)
+          mesa_logi("sgx: vertex pds[%u]=%08x", i, words[i]);
+    }
+ 
+@@ -3762,8 +3802,10 @@
+          mesa_logi("SGX_WINSYS_PHASES input_ms=%.3f pixel_ms=%.3f uniform_ms=%.3f vertex_ms=%.3f",
+                    c->draw_input_ns / 1e6, c->draw_pixel_ns / 1e6,
+                    c->draw_uniform_ns / 1e6, c->draw_vertex_ns / 1e6);
++         mesa_logi("SGX_VERTEX_FETCH_CACHE hits=%u", c->fetch_cache_hits);
+          c->draw_input_ns = c->draw_pixel_ns = c->draw_uniform_ns = c->draw_vertex_ns = 0;
+       }
+       c->gpu_indices = c->gpu_verts = 0;
+-   }
+-}
++      c->fetch_cache_hits = 0;
++   }
++}

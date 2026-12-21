@@ -1,0 +1,531 @@
+--- a/gles2-cubes.c
++++ b/gles2-cubes.c
+@@ -1,9 +1,11 @@
+ #define _POSIX_C_SOURCE 200809L
++#include <dirent.h>
+ #include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <unistd.h>
+ 
+ #include <EGL/egl.h>
+ #include <GLES2/gl2.h>
+@@ -19,11 +21,62 @@
+ 	"void main(){vec3 p=turn(pos)*0.54+offset; float d=7.0-p.z;"
+ 	"gl_Position=vec4(1.70*p.x,2.55*p.y,d-1.6,d);"
+ 	"color=paint*(0.30+0.70*max(dot(turn(normal),vec3(-0.36,0.48,0.80)),0.0)); tex=uv;}";
++static const char passthrough_shader[] =
++	"attribute vec3 pos, normal; attribute vec2 uv;"
++	"varying mediump vec3 color; varying mediump vec2 tex;"
++	"void main(){gl_Position=vec4(pos.xy*0.6,pos.z*0.25,1.0);"
++	"color=vec3(0.25)+abs(normal)*0.5;tex=uv;}";
++static const char clip_position_shader[] =
++	"attribute vec3 pos; void main(){gl_Position=vec4(pos,1.0);}";
++static const char clip_arithmetic_shader[] =
++	"attribute vec3 pos; void main(){gl_Position=vec4(pos.xy+pos.xy,pos.z,1.0);}";
++static const char clip_uniform_shader[] =
++	"attribute vec3 pos; uniform float scale;"
++	"void main(){gl_Position=vec4(pos.xy*scale,pos.z,1.0);}";
++static const char clip_literal_shader[] =
++	"attribute vec3 pos; void main(){gl_Position=vec4(pos.xy*2.25,pos.z,1.0);}";
++static const char clip_varyings_shader[] =
++	"attribute vec3 pos, normal; attribute vec2 uv;"
++	"varying mediump vec3 color; varying mediump vec2 tex;"
++	"void main(){gl_Position=vec4(pos,1.0);color=normal;tex=uv;}";
++static const char green_shader[] =
++	"precision mediump float; void main(){gl_FragColor=vec4(0.0,1.0,0.0,1.0);}";
++static const char uv_perspective_shader[] =
++	"attribute vec3 pos, normal; attribute vec2 uv;"
++	"varying mediump vec3 color; varying mediump vec2 tex;"
++	"void main(){gl_Position=vec4(pos.xy,0.0,pos.z);color=normal;tex=uv;}";
++static const char depth_shader[] =
++    "precision highp float; varying vec3 color;"
++    "void main(){gl_FragColor=vec4(color.z,0.0,0.0,1.0);}";
++static const char uv_checker_shader[] =
++	"precision highp float; varying vec2 tex;"
++	"void main(){vec2 tile=floor(tex*4.0); float k=mod(tile.x+tile.y,2.0);"
++	"gl_FragColor=vec4(0.25+0.75*k,k,0.0,1.0);}";
++static const char uv_only_shader[] =
++	"precision highp float; varying vec2 tex; void main(){gl_FragColor=vec4(tex,1.0,1.0);}";
++static const char uv_color_shader[] =
++	"precision highp float; varying vec2 tex; varying vec3 color;"
++	"void main(){gl_FragColor=vec4(tex,dot(color,vec3(0.25,0.5,0.25)),1.0);}";
++static const char component_uv_shader[] =
++	"precision highp float; varying vec2 tex; varying vec3 color;"
++	"void main(){gl_FragColor=vec4(tex,0.01*dot(color,vec3(0.25,0.5,0.25)),1.0);}";
++static const char component_color_shader[] =
++	"precision highp float; varying vec2 tex; varying vec3 color;"
++	"void main(){gl_FragColor=vec4(color,0.5+0.125*(tex.x+tex.y));}";
++static const char component_checker_shader[] =
++	"precision mediump float; varying vec2 tex; varying vec3 color;"
++	"void main(){vec2 tile=floor(tex*4.0); float k=mod(tile.x+tile.y,2.0);"
++	"gl_FragColor=vec4(k,k,0.01*dot(color,vec3(0.25,0.5,0.25)),1.0);}";
+ static const char fragment_shader[] =
+ 	"precision mediump float; varying vec3 color; varying vec2 tex;"
+ 	"void main(){vec2 tile=floor(tex*4.0); float k=mod(tile.x+tile.y,2.0);"
+ 	"gl_FragColor=vec4(color*(0.75+0.25*k),1.0);}";
+ 
++static const char fragment_fraction_shader[] =
++	"precision mediump float; varying vec3 color; varying vec2 tex;"
++	"void main(){vec2 tile=floor(tex*4.0); float k=fract((tile.x+tile.y)*0.5);"
++	"gl_FragColor=vec4(color*(0.75+0.5*k),1.0);}";
++
+ static double now(void)
+ {
+ 	struct timespec t;
+@@ -35,8 +88,13 @@
+ }
+ 
+ static GLint offset_location, rotation_location, paint_location;
+-
+-static void setup_scene(void)
++static unsigned clip_input, uv_probe;
++static const char *component;
++static int unit_w;
++
++static unsigned frame_width = WIDTH, frame_height = HEIGHT;
++
++static void setup_scene(int use_depth, int passthrough)
+ {
+ 	/* Four corners per face carry that face's normal and texture coordinates. */
+ 	static const int faces[6][4] = {
+@@ -49,11 +107,57 @@
+ 	GLfloat vertices[36][8];
+ 	GLuint buffer, program = glCreateProgram();
+ 	GLint linked;
+-	glAttachShader(program, compile_shader(GL_VERTEX_SHADER, vertex_shader));
+-	glAttachShader(program, compile_shader(GL_FRAGMENT_SHADER, fragment_shader));
++	const char *vs = passthrough ? passthrough_shader : vertex_shader;
++	const char *fs = getenv("SGX_CUBES_FRACTION_CHECKER") ? fragment_fraction_shader : fragment_shader;
++	if (clip_input) {
++		const char *const clip_shaders[] = {
++			clip_position_shader, clip_position_shader, clip_varyings_shader,
++			clip_arithmetic_shader, clip_uniform_shader, clip_literal_shader,
++		};
++		vs = clip_shaders[clip_input - 1];
++		fs = clip_input == 3 ? fragment_shader : green_shader;
++	}
++	if (uv_probe) {
++		vs = uv_probe == 3 || uv_probe == 4 ? uv_perspective_shader : clip_varyings_shader;
++		fs = uv_probe == 5 ? depth_shader : uv_probe == 4 ? uv_checker_shader :
++             uv_probe == 1 ? uv_only_shader : uv_color_shader;
++	}
++	if (component) {
++		fs = !strcmp(component, "uv") ? component_uv_shader :
++		     !strcmp(component, "color") ? component_color_shader :
++             !strcmp(component, "uv-only") ? uv_only_shader : component_checker_shader;
++	}
++	char transformed_shader[sizeof(vertex_shader) + 32];
++	if (vs == vertex_shader && getenv("SGX_CUBES_LIGHT_FIRST")) {
++		const char *position = strstr(vs, "vec3 p=");
++		const char *lighting = strstr(position, "color=paint");
++		const char *texture = strstr(lighting, "tex=uv");
++		snprintf(transformed_shader, sizeof(transformed_shader), "%.*s%.*s%.*s%s",
++		         (int)(position - vs), vs, (int)(texture - lighting), lighting,
++		         (int)(lighting - position), position, texture);
++		vs = transformed_shader;
++	}
++    else if (component && vs == vertex_shader &&
++             (getenv("SGX_CUBES_CONSTANT_LIGHT") || getenv("SGX_CUBES_NORMAL_RGB"))) {
++        const char *lighting = strstr(vs, "color=paint");
++        const char *value = getenv("SGX_CUBES_NORMAL_RGB") ? "normal*0.5+0.5" : "paint";
++        snprintf(transformed_shader, sizeof(transformed_shader), "%.*scolor=%s;tex=uv;}",
++                 (int)(lighting - vs), vs, value);
++        vs = transformed_shader;
++    }
++    else if (unit_w) {
++        const char *tail = "gl_Position/=d;}";
++        snprintf(transformed_shader, sizeof(transformed_shader), "%.*s%s",
++                 (int)strlen(vs) - 1, vs, tail);
++        vs = transformed_shader;
++    }
++	glAttachShader(program, compile_shader(GL_VERTEX_SHADER, vs));
++	glAttachShader(program, compile_shader(GL_FRAGMENT_SHADER, fs));
+ 	glBindAttribLocation(program, 0, "pos");
+-	glBindAttribLocation(program, 1, "normal");
+-	glBindAttribLocation(program, 2, "uv");
++	int swap = component && getenv("SGX_CUBES_SWAP_ATTRIBS");
++	GLuint normal_slot = swap ? 2 : 1, uv_slot = swap ? 1 : 2;
++	glBindAttribLocation(program, normal_slot, "normal");
++	glBindAttribLocation(program, uv_slot, "uv");
+ 	glLinkProgram(program);
+ 	glGetProgramiv(program, GL_LINK_STATUS, &linked);
+ 	if (!linked) {
+@@ -63,6 +167,8 @@
+ 		exit(1);
+ 	}
+ 	glUseProgram(program);
++	if (clip_input == 5)
++		glUniform1f(glGetUniformLocation(program, "scale"), 2.0f);
+ 	offset_location = glGetUniformLocation(program, "offset");
+ 	rotation_location = glGetUniformLocation(program, "rot");
+ 	paint_location = glGetUniformLocation(program, "paint");
+@@ -74,6 +180,17 @@
+ 			for (int axis = 0; axis < 3; axis++) {
+ 				v[axis] = (point & (1 << axis)) ? 1.f : -1.f;
+ 				v[3 + axis] = normals[face][axis];
++				if (clip_input || uv_probe) {
++					float xy_scale = clip_input < 4 ? 0.6f : clip_input == 6 ? 0.6f/2.25f : 0.3f;
++					v[axis] *= axis == 2 ? 0.25f : xy_scale;
++					v[3 + axis] = 0.45f + 0.2f * v[3 + axis];
++				}
++			}
++			if (uv_probe == 3 || uv_probe == 4) {
++				float w = v[0] > 0.0f ? 3.0f : 1.0f;
++				v[0] *= w;
++				v[1] *= w;
++				v[2] = w;
+ 			}
+ 			v[6] = corner == 1 || corner == 2;
+ 			v[7] = corner >= 2;
+@@ -83,22 +200,28 @@
+ 	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+ 	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+ 	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]), 0);
+-	glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]), (void *)(3 * sizeof(GLfloat)));
+-	glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(vertices[0]), (void *)(6 * sizeof(GLfloat)));
++	glVertexAttribPointer(normal_slot, 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]), (void *)(3 * sizeof(GLfloat)));
++	glVertexAttribPointer(uv_slot, 2, GL_FLOAT, GL_FALSE, sizeof(vertices[0]), (void *)(6 * sizeof(GLfloat)));
+ 	for (int i = 0; i < 3; i++)
+ 		glEnableVertexAttribArray(i);
+-	glEnable(GL_DEPTH_TEST);
++	if (use_depth)
++		glEnable(GL_DEPTH_TEST);
+ 	glDisable(GL_DITHER);
+-	glViewport(0, 0, WIDTH, HEIGHT);
++	glViewport(0, 0, frame_width, frame_height);
+ 	glClearColor(0.035f, 0.055f, 0.09f, 1.f);
+ }
+ 
+-static void draw(unsigned frame)
++static void draw(unsigned frame, int use_depth)
+ {
+ 	static const GLfloat paints[][3] = {
+ 		{0.12f,0.85f,0.90f}, {1.f,0.53f,0.12f}, {0.32f,0.58f,1.f}
+ 	};
+-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++	glClear(GL_COLOR_BUFFER_BIT | (use_depth ? GL_DEPTH_BUFFER_BIT : 0));
++	if (clip_input) {
++		glDepthFunc(frame ? GL_NEVER : GL_ALWAYS);
++		glDrawArrays(GL_TRIANGLES, 0, clip_input == 1 ? 3 : 36);
++		return;
++	}
+ 	for (int y = 0; y < 3; y++) {
+ 		for (int x = 0; x < 5; x++) {
+ 			float angle = (frame % 120) * (6.2831853f / 120.f) + 0.43f*x + 0.67f*y;
+@@ -110,21 +233,75 @@
+ 	}
+ }
+ 
+-static void completed_frame(unsigned frame)
++static void completed_frame(unsigned frame, int use_depth)
+ {
+ 	GLubyte center[4];
+-	draw(frame);
++	draw(frame, use_depth);
+ 	/* Synchronous readback forces the tile renderer to complete this pbuffer. */
+-	glReadPixels(WIDTH/2, HEIGHT/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center);
+-}
+-
+-static int validate_scene(const char *capture)
++	glReadPixels(frame_width / 2, frame_height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center);
++}
++
++static int probe_depth(void)
++{
++    GLubyte pixel[4];
++    glDepthFunc(GL_LESS);
++    for (unsigned order = 0; order < 2; order++) {
++        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++        glDrawArrays(GL_TRIANGLES, 6 * order, 6);
++        glDrawArrays(GL_TRIANGLES, 6 * (1 - order), 6);
++        glReadPixels(WIDTH / 2, HEIGHT / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
++        printf("CUBE_DEPTH order=%u red=%u expected=64 gl_error=%04x\n",
++               order, pixel[0], glGetError());
++    }
++    return 0;
++}
++
++static int probe_uv(const char *capture)
++{
++	static GLubyte pixels[WIDTH*HEIGHT*4];
++	unsigned max_u = 0, max_v = 0, wrong = 0, checked = 0;
++	glDepthFunc(GL_ALWAYS);
++	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++	glDrawArrays(GL_TRIANGLES, 0, 6);
++	glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
++	for (int y = 104; y <= 216; y += 16) {
++		for (int x = 132; x <= 348; x += 24) {
++			const GLubyte *rgba = pixels + 4*(y*WIDTH+x);
++			float sx = (x + 0.5f - 96.0f) / 288.0f;
++			float sy = (y + 0.5f - 64.0f) / 192.0f;
++			float u0 = sx, v0 = sy;
++			if (uv_probe == 3 || uv_probe == 4) {
++				float iw = 1.0f - sx + sx / 3.0f;
++				u0 = (sx / 3.0f) / iw;
++				v0 = (sy <= sx ? sy / 3.0f : sy - sx + sx / 3.0f) / iw;
++			}
++			if (uv_probe == 4) {
++				float a = 4*u0, b = 4*v0;
++				if (fabsf(a-roundf(a)) < 0.01f || fabsf(b-roundf(b)) < 0.01f)
++					continue;
++				unsigned k = ((unsigned)a + (unsigned)b) & 1;
++				wrong += (rgba[1] > 128) != k;
++				checked++;
++				continue;
++			}
++			int u = (int)(u0*255.0f+0.5f), v = (int)(v0*255.0f+0.5f);
++			unsigned du = abs(rgba[0]-u), dv = abs(rgba[1]-v);
++			if (max_u < du) max_u = du;
++			if (max_v < dv) max_v = dv;
++		}
++	}
++	printf("UV_PROBE=%u max_u_error=%u max_v_error=%u checker_wrong=%u/%u gl_error=%04x\n",
++	       uv_probe,max_u,max_v,wrong,checked,glGetError());
++	return !capture || save_ppm(capture,pixels,WIDTH,HEIGHT);
++}
++
++static int validate_scene(const char *capture, int use_depth)
+ {
+ 	static GLubyte first[WIDTH * HEIGHT * 4], second[sizeof(first)];
+ 	unsigned covered = 0, changed = 0;
+-	draw(0);
++	draw(0, use_depth);
+ 	glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, first);
+-	draw(12);
++	draw(12, use_depth);
+ 	glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, second);
+ 	for (size_t i = 0; i < sizeof(first); i += 4) {
+ 		covered += memcmp(first + i, first, 3) != 0;
+@@ -136,62 +313,219 @@
+ 	       (!capture || save_ppm(capture, first, WIDTH, HEIGHT));
+ }
+ 
++static unsigned long long gpu_ns(void)
++{
++	DIR *dir = opendir("/proc/self/fdinfo");
++	unsigned long long best = 0;
++	if (!dir)
++		return 0;
++	struct dirent *entry;
++	while ((entry = readdir(dir))) {
++		if (entry->d_name[0] < '0' || entry->d_name[0] > '9')
++			continue;
++		char path[300], line[120];
++		snprintf(path, sizeof(path), "/proc/self/fdinfo/%s", entry->d_name);
++		FILE *file = fopen(path, "r");
++		if (!file)
++			continue;
++		while (fgets(line, sizeof(line), file)) {
++			unsigned long long ns;
++			if (sscanf(line, "drm-engine-render: %llu ns", &ns) == 1 && ns > best)
++				best = ns;
++		}
++		fclose(file);
++	}
++	closedir(dir);
++	return best;
++}
++
++static int capture_component(const char *capture, int use_depth)
++{
++	static GLubyte pixels[WIDTH*HEIGHT*4];
++	draw(0, use_depth);
++	glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
++	printf("CUBE_COMPONENT=%s gl_error=%04x\n", component, glGetError());
++	return !capture || save_ppm(capture,pixels,WIDTH,HEIGHT);
++}
++
++static int profile(int use_depth)
++{
++	for (unsigned i = 0; i < 80; i++)
++		completed_frame(i, use_depth);
++	const unsigned frames = 240;
++	double d = 0, f = 0, r = 0;
++	unsigned long long gpu0 = gpu_ns();
++	for (unsigned i = 0; i < frames; i++) {
++		GLubyte center[4];
++		double a = now();
++		draw(i, use_depth);
++		double b = now();
++		glFinish();
++		double c = now();
++		glReadPixels(frame_width / 2, frame_height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center);
++		double e = now();
++		d += b - a;
++		f += c - b;
++		r += e - c;
++	}
++	double scale = 1000.0/frames;
++	printf("CUBE_PHASES frames=%u draw_ms=%.3f finish_ms=%.3f read_ms=%.3f gpu_ms=%.3f\n",
++	       frames,d*scale,f*scale,r*scale,(gpu_ns()-gpu0)*1e-6/frames);
++	return glGetError() != GL_NO_ERROR;
++}
++
++static int sync_profile(int use_depth, int read_only)
++{
++	enum { FRAMES = 480 };
++	static const struct {
++		const char *name;
++		unsigned read_every;
++		int finish;
++	} cases[] = {
++		{"read", 1, 0},
++		{"finish-and-read", 1, 1},
++		{"finish-batch-read", 8, 1},
++		{"flush-batch-read", 8, 0},
++	};
++	for (unsigned i = 0; i < 80; i++)
++		completed_frame(i, use_depth);
++	for (unsigned mode = 0; mode < (read_only ? 1 : sizeof(cases) / sizeof(cases[0])); mode++) {
++		double draw_time = 0, submit_time = 0, read_time = 0;
++		GLubyte center[4] = {0};
++		unsigned long long gpu0 = gpu_ns();
++		double start = now();
++		for (unsigned i = 0; i < FRAMES; i++) {
++			double a = now();
++			draw(i, use_depth);
++			double b = now();
++			if (cases[mode].finish)
++				glFinish();
++			else if (cases[mode].read_every > 1)
++				glFlush();
++			double c = now();
++			if ((i + 1) % cases[mode].read_every == 0)
++				glReadPixels(frame_width / 2, frame_height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center);
++			draw_time += b - a;
++			submit_time += c - b;
++			read_time += now() - c;
++		}
++		double elapsed = now() - start;
++		unsigned long long gpu1 = gpu_ns();
++		const double scale = 1000.0 / FRAMES;
++		GLenum error = glGetError();
++		printf("CUBE_SYNC mode=%s frames=%u reads=%u draw_ms=%.3f submit_ms=%.3f "
++		       "read_ms=%.3f total_ms=%.3f fps=%.3f engine_ms=%.3f engine_counter=%u "
++		       "last=%02x%02x%02x%02x gl_error=%04x\n",
++		       cases[mode].name, FRAMES, FRAMES / cases[mode].read_every,
++		       draw_time * scale, submit_time * scale, read_time * scale,
++		       elapsed * scale, FRAMES / elapsed, (gpu1 - gpu0) * 1e-6 / FRAMES,
++		       gpu1 > gpu0, center[0], center[1], center[2], center[3], error);
++		if (error != GL_NO_ERROR)
++			return 1;
++	}
++	return 0;
++}
++
+ int main(int argc, char **argv)
+ {
++	(void)write(2, "cubes main\n", sizeof("cubes main\n") - 1);
+ 	if (argc < 2 || argc > 3) {
+ 		fprintf(stderr, "usage: %s 'expected renderer' [scene.ppm]\n", argv[0]);
+ 		return 1;
+ 	}
+ 	setvbuf(stdout, NULL, _IONBF, 0);
++	(void)write(2, "cubes eglGetDisplay\n", sizeof("cubes eglGetDisplay\n") - 1);
+ 	EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+ 	EGLint count, color = 0, depth = 0, stencil = 0, samples = 0;
+ 	EGLConfig configs[128], config = NULL;
++	int use_depth = !getenv("SGX_CUBES_NO_DEPTH");
++	int passthrough = !!getenv("SGX_CUBES_PASSTHROUGH");
++	const char *probe = getenv("SGX_CUBES_UV_PROBE");
++	if (probe)
++		uv_probe = strtoul(probe, NULL, 0);
++	const char *clip = getenv("SGX_CUBES_CLIP_INPUT");
++	if (clip) {
++		clip_input = strtoul(clip, NULL, 0);
++		if (clip_input > 6)
++			return 1;
++	}
+ 	const EGLint attributes[] = {
+ 		EGL_SURFACE_TYPE,EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
+ 		EGL_RED_SIZE,8, EGL_GREEN_SIZE,8, EGL_BLUE_SIZE,8, EGL_ALPHA_SIZE,8,
+-		EGL_DEPTH_SIZE,24, EGL_STENCIL_SIZE,8, EGL_NONE
++		EGL_DEPTH_SIZE,use_depth ? 24 : 0, EGL_STENCIL_SIZE,use_depth ? 8 : 0, EGL_NONE
+ 	};
+-	const EGLint size[] = {EGL_WIDTH,WIDTH,EGL_HEIGHT,HEIGHT,EGL_NONE};
++	const char *sync = getenv("SGX_CUBES_SYNC");
++	const char *scale = getenv("SGX_CUBES_SCALE");
++	if (sync && scale) {
++		if (strcmp(scale, "2") && strcmp(scale, "4"))
++			return 1;
++		unsigned divisor = (unsigned)(scale[0] - '0');
++		frame_width /= divisor;
++		frame_height /= divisor;
++	}
++	const EGLint size[] = {EGL_WIDTH,frame_width,EGL_HEIGHT,frame_height,EGL_NONE};
+ 	const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
++	(void)write(2, "cubes eglInitialize\n", sizeof("cubes eglInitialize\n") - 1);
+ 	require_egl(eglInitialize(display, NULL, NULL), "eglInitialize");
+ 	require_egl(eglBindAPI(EGL_OPENGL_ES_API), "eglBindAPI");
++	(void)write(2, "cubes eglChooseConfig\n", sizeof("cubes eglChooseConfig\n") - 1);
+ 	require_egl(eglChooseConfig(display, attributes, configs, 128, &count), "eglChooseConfig");
+ 	for (int i = 0; i < count; i++) {
+ 		require_egl(eglGetConfigAttrib(display, configs[i], EGL_BUFFER_SIZE, &color), "color");
+ 		require_egl(eglGetConfigAttrib(display, configs[i], EGL_DEPTH_SIZE, &depth), "depth");
+ 		require_egl(eglGetConfigAttrib(display, configs[i], EGL_STENCIL_SIZE, &stencil), "stencil");
+ 		require_egl(eglGetConfigAttrib(display, configs[i], EGL_SAMPLES, &samples), "samples");
+-		if (color == 32 && depth == 24 && stencil == 8 && samples == 0) {
++		if (color == 32 && depth == (use_depth ? 24 : 0) && stencil == (use_depth ? 8 : 0) && samples == 0) {
+ 			config = configs[i];
+ 			break;
+ 		}
+ 	}
+ 	if (!config) {
+-		fprintf(stderr, "no single-sample RGBA8/D24S8 pbuffer\n");
++		fprintf(stderr, "no requested single-sample pbuffer\n");
+ 		return 1;
+ 	}
++	(void)write(2, "cubes eglCreatePbufferSurface\n", sizeof("cubes eglCreatePbufferSurface\n") - 1);
+ 	EGLSurface surface = eglCreatePbufferSurface(display, config, size);
+ 	require_egl(surface != EGL_NO_SURFACE, "eglCreatePbufferSurface");
++	(void)write(2, "cubes eglCreateContext\n", sizeof("cubes eglCreateContext\n") - 1);
+ 	EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, version);
+ 	require_egl(context != EGL_NO_CONTEXT, "eglCreateContext");
++	(void)write(2, "cubes eglMakeCurrent\n", sizeof("cubes eglMakeCurrent\n") - 1);
+ 	require_egl(eglMakeCurrent(display, surface, surface, context), "eglMakeCurrent");
+ 	const char *renderer = (const char *)glGetString(GL_RENDERER);
+-	printf("renderer=%s size=%dx%d rgba=8888 depth=%d stencil=%d samples=%d\n",
+-	       renderer ? renderer : "?", WIDTH, HEIGHT, depth, stencil, samples);
++	printf("renderer=%s size=%ux%u rgba=8888 depth=%d stencil=%d samples=%d\n",
++	       renderer ? renderer : "?", frame_width, frame_height, depth, stencil, samples);
+ 	if (!renderer || !strstr(renderer, argv[1]))
+ 		return 1;
+-	setup_scene();
+-	if (!validate_scene(argc == 3 ? argv[2] : NULL))
++	component = getenv("SGX_CUBES_COMPONENTS");
++	unit_w = component && getenv("SGX_CUBES_UNIT_W");
++	setup_scene(use_depth, passthrough);
++	if (component && !sync)
++		return !capture_component(argc == 3 ? argv[2] : NULL, use_depth);
++	if (uv_probe == 5)
++		return probe_depth();
++	if (uv_probe)
++		return !probe_uv(argc == 3 ? argv[2] : NULL);
++	if (sync) {
++		if (argc == 3 && getenv("SGX_CUBES_SYNC_CAPTURE") && !validate_scene(argv[2], use_depth))
++			return 1;
++		return sync_profile(use_depth, !strcmp(sync, "read"));
++	}
++	if (getenv("SGX_CUBES_PHASES"))
++		return profile(use_depth);
++	if (clip_input)
++		return !validate_scene(argc == 3 ? argv[2] : NULL, use_depth);
++	if (!validate_scene(argc == 3 ? argv[2] : NULL, use_depth))
+ 		return 1;
+ 	double start = now();
+ 	for (unsigned i = 0; now() - start < 1.; i++)
+-		completed_frame(i);
++		completed_frame(i, use_depth);
+ 	for (int run = 1; run <= ROUNDS; run++) {
+ 		unsigned frames = 0;
+ 		double elapsed;
+ 		start = now();
+ 		do {
+-			completed_frame(frames++);
++			completed_frame(frames++, use_depth);
+ 			elapsed = now() - start;
+ 		} while (elapsed < SECONDS);
+ 		if (glGetError() != GL_NO_ERROR)

@@ -1,0 +1,122 @@
+/dts-v1/;
+
+/ {
+	model = "XGB35 OpenATM RAM bring-up";
+	compatible = "openatm,xgb35", "actions,atm7051";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	chosen {
+		bootargs = "rdinit=/init loglevel=8 openatm.lts_adb=1";
+		stdout-path = &uart5;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0 0x10000000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		enable-method = "actions,ats3605-smp";
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <0>;
+		};
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <1>;
+		};
+		cpu@2 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <2>;
+		};
+		cpu@3 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a5";
+			reg = <3>;
+		};
+	};
+
+	scu@b0020000 {
+		compatible = "arm,cortex-a5-scu";
+		reg = <0xb0020000 0x100>;
+	};
+
+	power-controller@b01c0100 {
+		compatible = "actions,ats3605-smp-power";
+		reg = <0xb01c0100 0x10>;
+	};
+
+	cache-controller@b0022000 {
+		compatible = "arm,pl310-cache";
+		reg = <0xb0022000 0x1000>;
+		cache-unified;
+		cache-level = <2>;
+	};
+
+	timer@b0020600 {
+		compatible = "arm,cortex-a5-twd-timer";
+		reg = <0xb0020600 0x20>;
+		interrupts = <1 13 0xf04>;
+		clocks = <&cmu 23>;
+	};
+
+	hosc: clock-24mhz {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	gic: interrupt-controller@b0021000 {
+		compatible = "arm,cortex-a9-gic";
+		reg = <0xb0021000 0x1000>, <0xb0020100 0x100>;
+		interrupt-controller;
+		#address-cells = <0>;
+		#interrupt-cells = <3>;
+	};
+
+	timer@b0158000 {
+		/* The ATM7051 timer uses the same programming model as S500. */
+		compatible = "actions,atm7051-timer", "actions,s500-timer";
+		reg = <0xb0158000 0x100>;
+		interrupts = <0 12 4>;
+		interrupt-names = "timer1";
+		clocks = <&hosc>;
+	};
+
+	uart5: serial@b016a000 {
+		compatible = "actions,owl-uart";
+		reg = <0xb016a000 0x100>;
+		interrupts = <0 33 4>;
+	};
+
+	cmu: clock-controller@b0150000 {
+		compatible = "actions,ats3605-clock";
+		reg = <0xb0150000 0x100>;
+		#clock-cells = <1>;
+	};
+
+	rst: reset-controller@b01500a8 {
+		compatible = "actions,ats3605-reset";
+		reg = <0xb01500a8 8>;
+		#reset-cells = <1>;
+	};
+
+	usb@b0240000 {
+		compatible = "xgb35,ram-usb0-udc";
+		reg = <0xb0240000 0x1000>;
+		interrupts = <0 35 4>;
+		clocks = <&cmu 75>, <&cmu 76>, <&cmu 77>;
+		clock-names = "usb2h0_pllen", "usb2h0_phy", "usb2h0_cce";
+		resets = <&rst 35>;
+		reset-names = "usb2h0";
+	};
+};
+
+/include/ "identity.dtsi"

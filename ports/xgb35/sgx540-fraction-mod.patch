@@ -1,0 +1,100 @@
+--- a/src/sgx/compiler/sgx_compiler.h
++++ b/src/sgx/compiler/sgx_compiler.h
+@@ -66,7 +66,7 @@
+     * steps, two-source min/max, sqrt and saturate lowered, and none of
+     * F16, C10, efo or fdual (the caller leaves f16 off) */
+    bool sgx530;
+-   bool early_vs_exports;
++   bool early_vs_exports, sgx540;
+    bool verbose;
+    /* mediump/lowp arithmetic in F16 (NIR from Mesa's precision lowering):
+     * F16 iteration, fmad16, F16/C10 uniforms */
+--- a/src/gallium/drivers/sgx/sgx_program.c
++++ b/src/gallium/drivers/sgx/sgx_program.c
+@@ -3484,6 +3484,7 @@
+     * phase (sgx_compiler.h, ht_finish_fs) */
+    bool legacy_alu = screen->core->id == 0x0114 && getenv("SGX_TEST_SGX540_ALU");
+    opts.early_vs_exports = legacy_alu && !getenv("SGX_TEST_VS_SHARED_REGS");
++   opts.sgx540 = legacy_alu;
+    /* SGX540, like SGX530, lacks the SGX545 per-instruction MOE increments. */
+    if (screen->core->host_tiled || legacy_alu) {
+       opts.sgx530 = true;
+--- a/src/sgx/compiler/sgx_nir.c
++++ b/src/sgx/compiler/sgx_nir.c
+@@ -2791,6 +2791,65 @@
+    free(used);
+ }
+ 
++static bool
++scalar_f32_op(const nir_alu_instr *alu, nir_op op)
++{
++   return alu && alu->op == op && alu->def.bit_size == 32 &&
++          alu->def.num_components == 1 && !nir_alu_instr_is_exact(alu);
++}
++
++static bool
++float_source_is(const nir_alu_instr *alu, unsigned i, float value)
++{
++   return nir_src_is_const(alu->src[i].src) &&
++          nir_src_comp_as_float(alu->src[i].src, alu->src[i].swizzle[0]) == value;
++}
++
++/* For a sum of floors, x/2 is exact at binary32 precision. Factor 2 out of
++ * x - 2*floor(x/2) and fold it into the following multiply. SGX540 implements
++ * fract with a single FSUBFLR and can drop the extra floor and multiply-add. */
++static bool
++fold_scaled_mod2(nir_builder *b, nir_alu_instr *alu, void *unused)
++{
++   if (!scalar_f32_op(alu, nir_op_fmad))
++      return false;
++   unsigned k = nir_src_is_const(alu->src[0].src) ? 0 : 1;
++   if (!nir_src_is_const(alu->src[k].src))
++      return false;
++   float scale = nir_src_comp_as_float(alu->src[k].src, alu->src[k].swizzle[0]);
++   if (!isnormal(scale) || !isfinite(2.0f * scale))
++      return false;
++
++   nir_alu_instr *mod = alu_of(alu->src[1 - k].src);
++   if (!scalar_f32_op(mod, nir_op_fmad) || !list_is_singular(&mod->def.uses))
++      return false;
++   unsigned m = float_source_is(mod, 0, -2.0f) ? 1 : 0;
++   if (!float_source_is(mod, 1 - m, -2.0f))
++      return false;
++
++   nir_alu_instr *floor = alu_of(mod->src[m].src);
++   nir_alu_instr *x = alu_of(mod->src[2].src);
++   if (!scalar_f32_op(floor, nir_op_ffloor) || !scalar_f32_op(x, nir_op_fadd))
++      return false;
++   for (unsigned i = 0; i < 2; i++) {
++      nir_alu_instr *term = alu_of(x->src[i].src);
++      if (!term || term->op != nir_op_ffloor || term->def.bit_size != 32)
++         return false;
++   }
++   nir_alu_instr *half = alu_of(floor->src[0].src);
++   if (!scalar_f32_op(half, nir_op_fmul))
++      return false;
++   unsigned h = float_source_is(half, 0, 0.5f) ? 1 : 0;
++   if (!float_source_is(half, 1 - h, 0.5f) || half->src[h].src.ssa != &x->def)
++      return false;
++
++   b->cursor = nir_before_instr(&alu->instr);
++   nir_def *fraction = nir_ffract(b, &half->def);
++   nir_def *bias = nir_ssa_for_alu_src(b, alu, 2);
++   nir_def_replace(&alu->def, nir_fmad(b, nir_imm_float(b, 2.0f * scale), fraction, bias));
++   return true;
++}
++
+ void
+ sgx_lower(struct sgx_ctx *c)
+ {
+@@ -2884,6 +2943,10 @@
+    NIR_PASS(_, s, nir_lower_alu);
+ 
+    optimize_late(s);
++   if (c->opts->sgx540 && s->info.stage == MESA_SHADER_FRAGMENT &&
++       !getenv("SGX_TEST_NO_FRACTION_MOD") &&
++       nir_shader_alu_pass(s, fold_scaled_mod2, nir_metadata_control_flow, NULL))
++      NIR_PASS(_, s, nir_opt_dce);
+ 
+    if (c->p16 && s->info.stage == MESA_SHADER_FRAGMENT &&
+        nir_shader_alu_pass(s, root_of_dot16_instr, nir_metadata_control_flow,

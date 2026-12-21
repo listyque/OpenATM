@@ -6,10 +6,16 @@
 
 ---
 
-# Linux 7.x · Mesa
+## Linux 7.3.3 и Mesa
 
-Ветка зарезервирована для исходников Linux 7.x · Mesa. Сейчас опубликовано только описание.
+[Патч SGX540](sgx540.patch) · [Интеграция XGB35](ports/xgb35/) · [Платформенный код](support/) · [KMS и EGL](include/openatm-kms-egl.h)
 
-Инструкции по установке и восстановлению будут на страницах устройств.
+Патч затрагивает DRM, Mesa и открытое микроядро SGX. Для применения нужен чистый [репозиторий powervr_sgx](https://github.com/The1TrueJoe/powervr_sgx/tree/90091281c91c647acf70978515b95ebb3d50e1ed) на указанной ниже ревизии. Каталоги support отражают происхождение драйверов, адаптированных для Linux 7.3.3. В каталоге платы есть альтернативные патчи, применять их все подряд нельзя. Разработка продолжается.
 
-[На главную](https://github.com/listyque/OpenATM/tree/main)
+```sh
+git checkout 90091281c91c647acf70978515b95ebb3d50e1ed
+git apply --check /path/to/sgx540.patch
+git apply /path/to/sgx540.patch
+```
+
+[OpenATM](https://github.com/listyque/OpenATM/tree/main)

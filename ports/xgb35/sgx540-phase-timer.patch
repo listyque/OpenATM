@@ -1,0 +1,77 @@
+--- a/ukernel.py
++++ b/ukernel.py
+@@ -199,6 +199,12 @@
+         self.i(f"limm r{tmp}, #1")
+         self.i(f"imae r{reg}, r{tmp}, #1, r{reg} [t2=u32]")
+ 
++    def timestamp(self, word):
++        """Stamp the SGX540 free-running TIMER in the control block."""
++        self.i("ldr r4, #81")
++        self.i("wdf")
++        self.st_sa(SA_SELF, word, 4)
++
+     def dispatch(self, bit, label):
+         """if EUR_CR_EVENT_STATUS (in r2) has `bit` set, branch to `label`"""
+         self.i(f"limm r3, #{bit}")
+@@ -530,6 +536,15 @@
+     a.i(f"limm r3, #{0x2000 | 0x40000 | 0x800000 | EVENT_TIMER}")
+     a.i("and r3, r2, r3")                          # ack only what the snapshot saw
+     a.i(f"str #{CR_EVENT_HOST_CLEAR // 4}, r3")
++    # Track the last ISP tile notification independently of PBE completion.
++    a.i("limm r3, #0x800000")
++    a.i("test.and.eq p0, r2, r3")
++    a.i("(p0) ba phase_dispatch")
++    a.timestamp(0x3a)
++    a.ld_sa(4, SA_SELF, 0x3e)
++    a.inc32(4, 3)
++    a.st_sa(SA_SELF, 0x3e, 4)
++    a.label("phase_dispatch")
+     a.dispatch(0x2000, "ta_finished")              # a TA finished
+     a.dispatch(0x40000, "pixel_done")              # pixel back-end: rendezvous half 1 (3D writeout)
+     if DISPATCH_ISP_END_TILE:
+@@ -1740,6 +1755,7 @@
+     # while it runs is deferred, not dispatched on top of it.
+     a.i("limm r5, #1")
+     a.st_sa(SA_SELF, SC_TAFLIGHT, 5)            # TA in flight
++    a.timestamp(0x37)
+     a.i(f"str #{CR_TA_KICK // 4}, r5")
+     if FRAMEPROF:
+         a.i(f"ld.a.d r4, r17, #{FP_TICK} [moe]"); a.i("wdf"); a.st_sa(SA_SELF, FP_TA_KICK, 4)  # frameprof: TA kick
+@@ -1751,6 +1767,7 @@
+     # ta_finished: write the TA status values, then program and start the 3D
+     # ======================================================================
+     a.label("ta_finished")
++    a.timestamp(0x38)
+     if FRAMEPROF:
+         a.i(f"ld.a.d r4, r17, #{FP_TICK} [moe]"); a.i("wdf"); a.st_sa(SA_SELF, FP_TA_FIN, 4)  # frameprof: TA finished
+         a.i(f"ld.a.d r5, r17, #{FP_TA_KICK} [moe]"); a.i("wdf")
+@@ -2262,6 +2279,10 @@
+     a.i("wdf")
+     # start the 3D
+     a.i("limm r5, #1")
++    a.i("limm r4, #0")
++    a.st_sa(SA_SELF, 0x3a, 4)
++    a.st_sa(SA_SELF, 0x3e, 4)
++    a.timestamp(0x39)
+     a.i(f"str #{CR_3D_KICK // 4}, r5")
+     if FRAMEPROF:
+         a.i(f"ld.a.d r4, r17, #{FP_TICK} [moe]"); a.i("wdf"); a.st_sa(SA_SELF, FP_3D_KICK, 4)  # frameprof: 3D kick (render path)
+@@ -2283,6 +2304,7 @@
+     a.i("wdf")
+     a.i("test.and.eq p0, r1, r1")
+     a.i("(p0) ba pixel_done_end")                     # no render: spurious 3D-end
++    a.timestamp(0x3b)
+     # ISP-idle rendezvous: if CLKGATECTL&3==2 (clock-on-demand; 0xA6AA,
+     # so always), poll CLKGATESTATUS (0x008) bit 0 until it reads 0. Bounded,
+     # so a stuck clock can never wedge the EDM; after the bound we proceed anyway.
+@@ -2360,6 +2382,10 @@
+     # Walk the render's HW device sync list, set each destination's write-ops-complete
+     # to pending+1 (docs/UKERNEL.md §5), tear the render down, and interrupt the host.
+     a.label("render_complete")
++    a.timestamp(0x3d)
++    a.ld_sa(4, SA_SELF, 0x3f)
++    a.inc32(4, 3)
++    a.st_sa(SA_SELF, 0x3f, 4)
+     # the visibility counters into the render's results block, when it has one
+     if OVERLAP:
+         a.i(f"ld.a.d r0, r17, #{TD_RD} [moe]")

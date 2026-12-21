@@ -1,0 +1,163 @@
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.h
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.h
+@@ -264,6 +264,11 @@
+    bool profile_draw, cache_plain_pixel, pixel_tasks_540;
+    unsigned pixel_mode_540;
+    struct {
++      uint32_t ta_kind, dma_kind, draw_kind, state_fields, flat_flags;
++      bool use_draw_kind, state530, opaque;
++   } draw_540;
++   bool reparse_draw_540;
++   struct {
+       struct sgx_pds_douti inputs[2];
+       uint32_t va, rows, task_w0, task_w1;
+       unsigned count;
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -797,9 +797,6 @@
+           const uint32_t *t3_clr, const uint32_t *t3_set, unsigned n_douti,
+           const uint32_t (*tex)[4], uint32_t *rows)
+ {
+-   struct pds p = {0};
+-   unsigned d0 = 1, d1 = 1;
+-
+    unsigned mode = c->pixel_mode_540;
+    bool iterate_540 = mode & 2;
+    bool perspective = mode & 4;
+@@ -822,6 +819,10 @@
+          *rows = c->last_plain_pixel.rows;
+       return c->last_plain_pixel.va;
+    }
++
++   struct pds p = {0};
++   unsigned d0 = 1, d1 = 1;
++
+    pds_d0(&p, 0, task_w0);
+    pds_d0(&p, 1, task_w1);
+    pds_d1(&p, 0, soft_secondary ? 0x20u : 0);
+@@ -1082,6 +1083,21 @@
+ }
+ 
+ 
++static void
++load_draw_options_540(struct sgxws_ctx *c)
++{
++   c->draw_540.ta_kind = debug_get_num_option("SGX_TA_KIND", 0x20224u);
++   c->draw_540.dma_kind = debug_get_num_option("SGX_DMA_KIND", 0xe1u);
++   const char *draw_kind = getenv("SGX_TEST_STATE_KIND");
++
++   c->draw_540.use_draw_kind = draw_kind != NULL;
++   c->draw_540.draw_kind = draw_kind ? strtoul(draw_kind, NULL, 0) & 0x3ffffu : 0;
++   c->draw_540.state_fields = debug_get_num_option("SGX_TEST_STATE_FIELDS", 0);
++   c->draw_540.flat_flags = debug_get_num_option("SGX_TEST_ISP_FLAT_OBJECTS", 0);
++   c->draw_540.state530 = getenv("SGX_STATE530") != NULL;
++   c->draw_540.opaque = getenv("SGX_TEST_ISP_OPAQUE_DRAW") != NULL;
++}
++
+ struct sgxws_ctx *
+ sgxws_ctx_create(struct sgxws_dev *d, int priority)
+ {
+@@ -1098,6 +1114,8 @@
+       const char *mode = getenv("SGX_TEST_ISP_540_FORMAT");
+       c->pixel_mode_540 = mode ? strtoul(mode, NULL, 0) : 0;
+       c->pixel_tasks_540 = getenv("SGX_TEST_ISP_540_TASKS") != NULL;
++      c->reparse_draw_540 = getenv("SGX_TEST_REPARSE_DRAW_OPTIONS") != NULL;
++      load_draw_options_540(c);
+       c->cache_vertex_fetch = !getenv("SGX_TEST_NO_VERTEX_FETCH_CACHE") &&
+                               !getenv("SGX_TEST_CUBES_FETCH_TRACE");
+       c->cache_plain_pixel = c->pixel_tasks_540 && !getenv("SGX_TEST_NO_PLAIN_PDS_CACHE");
+@@ -1706,8 +1724,7 @@
+ static bool
+ test_state_field(const struct sgxws_ctx *c, unsigned field)
+ {
+-   const char *fields = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_STATE_FIELDS") : NULL;
+-   return fields && (strtoul(fields, NULL, 0) & field);
++   return c->draw_540.state_fields & field;
+ }
+ 
+ static inline uint32_t
+@@ -1726,16 +1743,11 @@
+    uint32_t s_kind = kind;
+ 
+    if (c->dev->core->id == 0x0114) {
+-      const char *tk = getenv("SGX_TA_KIND");
+-      const char *dk = getenv("SGX_DMA_KIND");
+-      uint32_t ta_k = tk ? (uint32_t)strtoul(tk, NULL, 0) : 0x20224u;
+-      uint32_t dma_k = dk ? (uint32_t)strtoul(dk, NULL, 0) : 0xe1u;
+-
+-      s_kind = kind == SGX_VDMCTRL_STATE_KIND_TA_BLOCK ? ta_k : dma_k;
+-      const char *test_kind = getenv("SGX_TEST_STATE_KIND");
+-      if (test_kind && kind == SGX_VDMCTRL_STATE_KIND_TA_BLOCK &&
++      s_kind = kind == SGX_VDMCTRL_STATE_KIND_TA_BLOCK
++                  ? c->draw_540.ta_kind : c->draw_540.dma_kind;
++      if (c->draw_540.use_draw_kind && kind == SGX_VDMCTRL_STATE_KIND_TA_BLOCK &&
+           type == SGX_VDMCTRL_BLOCK_TYPE_PDS_STATE)
+-         s_kind = (uint32_t)strtoul(test_kind, NULL, 0) & 0x3ffffu;
++         s_kind = c->draw_540.draw_kind;
+       buffer_index = 0;
+    }
+    sgx_pack(vdm_slot(c), VDMCTRL_PDS_STATE0, s0)
+@@ -2342,14 +2354,13 @@
+    blk[n++] = pds_word(
+       c, (wmask & 0xf) == 0xf ? c->clear_pds : clear_pds_masked(c, wmask & 0xf),
+       2);
+-   const char *test_flat = getenv("SGX_TEST_ISP_FLAT_OBJECTS");
+-   if (c->dev->core->id == 0x0114 && test_flat && (strtoul(test_flat, NULL, 0) & 1) &&
++   if ((c->draw_540.flat_flags & 1) &&
+        !sgxws_530_flat_pds(c, getenv("SGX_TEST_ISP_RGB") ? 0xffff0000u : argb,
+                          0x20038001u, &blk[n - 3]))
+       return -ENOMEM;
+    region_clip(&blk[n], 0, s->n.xt - 1, 0, s->n.yt - 1); /* the whole surface */
+    n += 2;
+-   if (c->dev->core->id == 0x0114 && getenv("SGX_STATE530")) {
++   if (c->draw_540.state530) {
+       blk[n++] = (8u << 24) | 0x1800u;
+       blk[n++] = 0x00010000u;
+    } else {
+@@ -2488,6 +2499,9 @@
+    }
+    int e;
+    uint64_t draw_start = c->profile_draw ? sgxws_now_ns() : 0;
++
++   if (c->reparse_draw_540)
++      load_draw_options_540(c);
+ 
+    if (d->n_ubos > SGXWS_MAX_UBOS)
+       return -E2BIG;
+@@ -2660,7 +2674,7 @@
+    apply_clip(c, &st->clip);
+    /* ISPB: line width * 16 (1.0 when the draw doesn't say), colour mask,
+     * depth bias */
+-   if ((c->dev->core->id == 0x0114 && getenv("SGX_STATE530")) || test_state_field(c, 4)) {
++   if (c->draw_540.state530 || test_state_field(c, 4)) {
+       ispb = (st->color_mask & 0xf) << 4;
+    } else {
+       sgx_pack(&ispb, TA_STATE_ISPB, b)
+@@ -2680,7 +2694,7 @@
+       ispb |= 0x8u | ((st->vis - 1) & 7u);
+    n++; /* the header, below */
+    uint32_t draw_ispa = ispa(st, d->prim, 0);
+-   if (c->dev->core->id == 0x0114 && getenv("SGX_TEST_ISP_OPAQUE_DRAW"))
++   if (c->draw_540.opaque)
+       draw_ispa &= ~(7u << 25);
+    blk[n++] = draw_ispa;
+    blk[n++] = ispb;
+@@ -2726,8 +2740,7 @@
+                        &rows);
+    }
+    blk[n++] = pds_word(c, prim, rows);
+-   const char *test_flat = getenv("SGX_TEST_ISP_FLAT_OBJECTS");
+-   if (c->dev->core->id == 0x0114 && test_flat && (strtoul(test_flat, NULL, 0) & 2) &&
++   if ((c->draw_540.flat_flags & 2) &&
+        !sgxws_530_flat_pds(c, 0xff00ff00u, 0x20038001u, &blk[n - 3]))
+       return -ENOMEM;
+    /* viewport: gallium's transform [C x offset, D rest] */
+@@ -2742,7 +2755,7 @@
+    }
+    n += SGX_TA_STATE_VIEWPORT_length;
+    blk[n++] = 0; /* header 0x200 */
+-   if (c->dev->core->id == 0x0114 && getenv("SGX_STATE530")) {
++   if (c->draw_540.state530) {
+       blk[n++] = ((uint32_t)vs->out_dwords << 24) |
+                  (vs->colour ? 0x3800u : 0x3000u);
+       sgx_pack(&blk[n++], TA_STATE_WCLAMP, wc) wc.value = 1e-5f;

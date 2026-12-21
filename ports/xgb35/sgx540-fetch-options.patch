@@ -1,0 +1,116 @@
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.h
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.h
+@@ -266,6 +266,9 @@
+    struct {
+       uint32_t ta_kind, dma_kind, draw_kind, state_fields, flat_flags;
+       bool use_draw_kind, state530, opaque;
++      unsigned fetch_flags, profile_fields, vertex_batch, chunk;
++      bool index_list, shared_regs, emit_trc, state_only;
++      bool profile_fetch, fault_probe, probe_indices, probe_attributes;
+    } draw_540;
+    bool reparse_draw_540;
+    struct {
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -1096,6 +1096,24 @@
+    c->draw_540.flat_flags = debug_get_num_option("SGX_TEST_ISP_FLAT_OBJECTS", 0);
+    c->draw_540.state530 = getenv("SGX_STATE530") != NULL;
+    c->draw_540.opaque = getenv("SGX_TEST_ISP_OPAQUE_DRAW") != NULL;
++   const char *fetch = getenv("SGX_TEST_VTX_FETCH");
++   const char *fault = getenv("SGX_TEST_FETCH_PROBE");
++   const char *chunk = getenv("SGX_TEST_VDM_CHUNK");
++   c->draw_540.fetch_flags = fetch ? strtoul(fetch, NULL, 0) : 0;
++   c->draw_540.chunk = chunk ? strtoul(chunk, NULL, 0) : 0;
++   c->draw_540.fault_probe = fault != NULL;
++   c->draw_540.probe_indices = fault && !strcmp(fault, "indices");
++   c->draw_540.probe_attributes = fault && !strcmp(fault, "attributes");
++   c->draw_540.state_only = getenv("SGX_TEST_VDM_STATE_ONLY") != NULL;
++   c->draw_540.index_list = getenv("SGX_TEST_INDEX_540") != NULL;
++   c->draw_540.shared_regs = c->draw_540.index_list && getenv("SGX_TEST_VS_SHARED_REGS");
++   const char *profile = c->draw_540.index_list ? getenv("SGX_TEST_VTX_PROFILE") : NULL;
++   const char *batch = c->draw_540.shared_regs ? getenv("SGX_TEST_VS_SHARED_BATCH") : NULL;
++   c->draw_540.profile_fetch = profile != NULL;
++   c->draw_540.profile_fields = profile ? strtoul(profile, NULL, 0) : 1;
++   c->draw_540.vertex_batch = batch ? CLAMP(strtoul(batch, NULL, 0), 1, 8) : 8;
++   c->draw_540.emit_trc = c->draw_540.shared_regs ? !getenv("SGX_TEST_VS_SHARED_NO_TRC")
++                                                 : getenv("SGX_TEST_VS_TEMPS") != NULL;
+ }
+ 
+ struct sgxws_ctx *
+@@ -1974,37 +1992,29 @@
+ {
+    uint32_t rows, va, batch = 16;
+ 
+-   const char *test_fetch = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_VTX_FETCH") : NULL;
+-   unsigned fetch_flags = test_fetch ? strtoul(test_fetch, NULL, 0) : 0;
+-   const char *fault_stage = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_FETCH_PROBE") : NULL;
+-   const uint32_t unmapped_va = 0x001f0000u;
+-   const bool index_540 = c->dev->core->id == 0x0114 && getenv("SGX_TEST_INDEX_540");
+-   const bool shared_regs = index_540 && getenv("SGX_TEST_VS_SHARED_REGS");
+-   const char *test_batch = shared_regs ? getenv("SGX_TEST_VS_SHARED_BATCH") : NULL;
+-   const char *profile = index_540 ? getenv("SGX_TEST_VTX_PROFILE") : NULL;
+-   unsigned profile_fields = profile ? strtoul(profile, NULL, 0) : 1;
++   unsigned fetch_flags = c->draw_540.fetch_flags;
++   bool index_540 = c->draw_540.index_list;
++   bool shared_regs = c->draw_540.shared_regs;
++   unsigned profile_fields = c->draw_540.profile_fields;
+ 
+    if (index_540) {
+-      batch = 8;
+-      if (test_batch)
+-         batch = CLAMP(strtoul(test_batch, NULL, 0), 1, 8);
++      batch = c->draw_540.vertex_batch;
+       vpt = MIN2(vpt, 12);
+       if (profile_fields & 1)
+          vpt = MAX2(1u, MIN2(vpt, 64u / align(out_dwords, 4)));
+    }
+ 
+-   if (fault_stage && !strcmp(fault_stage, "indices"))
+-      idx = unmapped_va;
+-
+-   if (c->dev->core->id == 0x0114 && getenv("SGX_TEST_VDM_STATE_ONLY"))
++   if (c->draw_540.probe_indices)
++      idx = 0x001f0000u;
++   if (c->draw_540.state_only)
+       return;
+    if (fetch_flags & 8)
+       vpt = MIN2(vpt, 4);
+ 
+-   bool use_trc = shared_regs ? !getenv("SGX_TEST_VS_SHARED_NO_TRC") : getenv("SGX_TEST_VS_TEMPS") != NULL;
+-   unsigned trc = c->dev->core->id == 0x0114 && use_trc ? temps : 0;
++   unsigned trc = c->draw_540.emit_trc ? temps : 0;
+    bool use_cache = c->cache_vertex_fetch && index_540 && fetch_flags == 1 &&
+-                    !profile && !fault_stage && !shared_regs && !use_trc;
++                    !c->draw_540.profile_fetch && !c->draw_540.fault_probe &&
++                    !shared_regs && !c->draw_540.emit_trc;
+    size_t inputs_bytes = nf * sizeof(*f);
+    unsigned code_words = 0;
+ 
+@@ -2018,10 +2028,8 @@
+       rows = c->last_vertex_fetch.rows;
+       c->fetch_cache_hits++;
+    } else {
+-      bool attributes_probe = fault_stage && !strcmp(fault_stage, "attributes");
+-
+       va = emit_vertex_fetch(c, f, nf, vs, temps, trc, fetch_flags, profile_fields,
+-                             attributes_probe, &rows, &code_words);
++                             c->draw_540.probe_attributes, &rows, &code_words);
+       if (use_cache) {
+          c->last_vertex_fetch.va = va;
+          c->last_vertex_fetch.rows = rows;
+@@ -2853,12 +2861,9 @@
+    c->gpu_indices += n_idx;
+    c->gpu_verts += d->count;
+    unsigned chunk = n_idx;
+-   const char *test_chunk = c->dev->core->id == 0x0114 ? getenv("SGX_TEST_VDM_CHUNK") : NULL;
+-   if (test_chunk && d->prim == SGXWS_TRIANGLES) {
+-      unsigned limit = strtoul(test_chunk, NULL, 0);
+-      if (limit && limit % 3 == 0)
+-         chunk = MIN2(limit, n_idx);
+-   }
++   unsigned limit = c->draw_540.chunk;
++   if (limit && d->prim == SGXWS_TRIANGLES && limit % 3 == 0)
++      chunk = MIN2(limit, n_idx);
+    unsigned partition = vertices_per_task(c->dev->core, vs->out_dwords);
+    for (unsigned first = 0; first < n_idx; first += chunk) {
+       unsigned count = MIN2(chunk, n_idx - first);

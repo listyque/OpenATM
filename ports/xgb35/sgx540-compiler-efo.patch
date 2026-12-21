@@ -1,0 +1,192 @@
+--- a/src/sgx/compiler/sgx_compile.c
++++ b/src/sgx/compiler/sgx_compile.c
+@@ -7669,6 +7669,170 @@
+    return o;
+ }
+ 
++/* Pair two FP32 products consumed by a terminal colour pack. SGX540
++ * MSRC=0 broadcasts S0, unlike SGX545 which broadcasts S2. Work after
++ * allocation so alias checks include PA reuse and legacy repeat lanes. */
++static bool
++product_reg(struct sgx_ctx *c, struct sgx_ref r, unsigned *n)
++{
++   unsigned file;
++   if (!reg_of(c, &r, &file, n) || (file != SGX_F_PA && file != SGX_F_R) || *n >= 124)
++      return false;
++   *n |= file << 8;
++   return true;
++}
++
++static struct sgx_ref
++product_ref(unsigned reg)
++{
++   return ref(reg >> 8, reg & 255);
++}
++
++static void
++sgx540_pair_products(struct sgx_ctx *c)
++{
++   if (c->discards || c->has_depth || c->n_samples || getenv("SGX_NO_EFO"))
++      return;
++   struct sgx_ins *tail[6] = {0}, *origin[6] = {0}, scalar[6];
++   unsigned n = 0;
++   list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
++      if (i->kind != SGX_INS_ALU)
++         return;
++      unsigned lanes = sgx_ins_lanes(c, i);
++      /* Inspect scalar lanes without changing a rejected program. */
++      for (unsigned l = 0; l < lanes; l++) {
++         unsigned pos = n++ % 6;
++         origin[pos] = tail[pos] = i;
++         if (lanes == 1)
++            continue;
++         struct sgx_ins *s = tail[pos] = &scalar[pos];
++         *s = *i;
++         s->rpt = 1;
++         for (unsigned j = 0; j < s->nops; j++) {
++            struct sgx_ref *r = &s->op[j];
++            if (r->step) {
++               if (r->file == SGX_F_V)
++                  r->comp += l;
++               else
++                  r->n += l;
++            }
++         }
++      }
++   }
++   if (n < 4)
++      return;
++   struct sgx_ins *last = tail[(n-1)%6], *pack = tail[(n-2)%6];
++   if (pack->form != SGX_OP_PCK_U8_F32 || last->form != SGX_OP_PCK_U8_F32 ||
++       pack->pred || last->pred || pack->rpt != 1 || last->rpt != 1 ||
++       pack->noskip || last->noskip)
++      return;
++   unsigned x, y, b, a;
++   if (!product_reg(c, pack->op[2], &x) || !product_reg(c, pack->op[1], &y) ||
++       !product_reg(c, last->op[1], &b) || !product_reg(c, last->op[2], &a) ||
++       x == y || x == b || x == a || y == b || y == a)
++      return;
++
++   /* Fold a constant copy only when its sole remaining use is the
++    * second source of the final pack. */
++   struct sgx_ins *mov = tail[(n-3)%6];
++   unsigned d = 0, k = n - 2;
++   bool fold = mov->form == SGX_OP_MOV && !mov->pred && !mov->noskip &&
++               !mov->nfld && mov->rpt == 1 && product_reg(c, mov->op[0], &d) && d == a &&
++               a != b && mov->op[1].file == SGX_F_C && !mov->op[1].neg &&
++               !mov->op[1].abs && !mov->op[1].h16 && !mov->op[1].lane &&
++               !mov->op[1].c10 && mov->op[1].n < 64;
++   if (fold)
++      k--;
++   if (origin[(n-1)%6] != last || origin[(n-2)%6] != pack || (fold && origin[(n-3)%6] != mov))
++      return;
++   if (k < 2)
++      return;
++   /* The pair must stay together across scheduling boundaries. Move at
++    * most one independent product before it, and only for even alignment. */
++   unsigned z;
++   if (((k & 1) && !fold) || !product_reg(c, tail[(k-1)%6]->op[0], &z))
++      return;
++   unsigned count = (z == x || z == y) ? 2 : 3;
++   if (k < count)
++      return;
++   struct sgx_ins *mul[3];
++   unsigned dst[3], left[3], right[3];
++   for (unsigned j = 0; j < count; j++) {
++      struct sgx_ins *i = mul[j] = tail[(k-count+j)%6];
++      if (i->form != SGX_OP_FMAD || i->rpt != 1 || i->pred || i->noskip ||
++          i->nfld || i->op[3].file != SGX_F_C || i->op[3].n != 48 ||
++          !i->op[3].neg || i->op[3].abs || i->op[3].h16 ||
++          !product_reg(c, i->op[0], &dst[j]) || !product_reg(c, i->op[1], &left[j]) ||
++          !product_reg(c, i->op[2], &right[j]))
++         return;
++      for (unsigned p = 0; p < j; p++)
++         if (dst[p] == left[j] || dst[p] == right[j] || dst[p] == dst[j])
++            return;
++   }
++   if (dst[0] == y && dst[1] == x) {
++      unsigned tmp = x; x = y; y = tmp;
++   }
++   if (dst[0] != x || dst[1] != y)
++      return;
++   if (count == 3)
++      for (unsigned p = 0; p < 2; p++)
++         if (dst[2] == left[p] || dst[2] == right[p])
++            return;
++   /* A copy retained for pair alignment must not overwrite an EFO source. */
++   if (k & 1) {
++      for (unsigned j = 0; j < 2; j++)
++         if (a == left[j] || a == right[j])
++            return;
++      fold = false;
++   }
++   unsigned common = left[0];
++   if (common != left[1] && common != right[1])
++      common = right[0];
++   if (common != left[1] && common != right[1])
++      return;
++   struct sgx_ins *first = origin[(k-count)%6];
++   if (sgx_ins_lanes(c, first) > 1) {
++      if (sgx_ins_lanes(c, first) != count || origin[(k-1)%6] != first)
++         return;
++   } else if (origin[(k-count+1)%6] != mul[1] ||
++              (count == 3 && origin[(k-1)%6] != mul[2]))
++      return;
++   struct sgx_ins *e = ins_alloc(c, SGX_INS_ALU, SGX_OP_EFO);
++   e->nops = 4;
++   e->op[0] = product_ref(x);
++   e->op[1] = product_ref(common);
++   for (unsigned j = 0; j < 2; j++)
++      e->op[j+2] = product_ref(left[j] == common ? right[j] : left[j]);
++   fld(e, SGX_FLD_EFO_D, 2);
++   fld(e, SGX_FLD_EFO_M, 0);
++   fld(e, SGX_FLD_EFO_I, 2);
++   fld(e, SGX_FLD_EFO_A, 3);
++   fld(e, SGX_FLD_WI0, 1);
++   fld(e, SGX_FLD_WI1, 1);
++   product_reg(c, pack->op[1], &d);
++   bool reverse = d == x;
++   pack->op[1] = ref(SGX_F_I, reverse ? 0 : 1);
++   pack->op[2] = ref(SGX_F_I, reverse ? 1 : 0);
++   if (fold) {
++      last->op[2] = mov->op[1];
++      list_del(&mov->link);
++   }
++   if (sgx_ins_lanes(c, first) > 1) {
++      if (count == 3) {
++         memcpy(first->op, mul[2]->op, sizeof(first->op));
++         first->rpt = 1;
++      } else {
++         list_del(&first->link);
++      }
++   } else {
++      list_del(&mul[0]->link);
++      list_del(&mul[1]->link);
++   }
++   list_addtail(&e->link, &pack->link);
++   if (getenv("SGX_TRACE_EFO"))
++      fprintf(stderr, "SGX540 EFO paired FP32 products fold=%u\n", fold);
++}
++
+ static int encode_ins(struct sgx_ctx *c, const struct sgx_ins *i, int lane, uint64_t *w);
+ 
+ int
+@@ -7766,7 +7930,8 @@
+       x.skipinv = true;
+    if (i->pred)
+       x.pred = i->pred;
+-   if (c->opts->sgx530 && (form == SGX_OP_FMAD16 || form == SGX_OP_EFO ||
++   if (c->opts->sgx530 && (form == SGX_OP_FMAD16 ||
++                           (form == SGX_OP_EFO && !c->opts->sgx540) ||
+                            form == SGX_OP_FDUAL || form == SGX_OP_FSQRT ||
+                            form == SGX_OP_FSIN || form == SGX_OP_FCOS || fmt)) {
+       sgx_fail(c, "%s: not on the SGX530 yet", sgx_form_name(form));
+@@ -8138,6 +8303,8 @@
+    if (!c->failed)
+       interleave_samples(c);
+    if (!c->failed) {
++      if (opts->sgx540 && c->stage == MESA_SHADER_FRAGMENT)
++         sgx540_pair_products(c);
+       uniform_layout(c);
+       ret = sgx_finish_program(c, out);
+       if (ret == 0 && split)

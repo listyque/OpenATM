@@ -1,0 +1,62 @@
+--- a/gles2-probe.c
++++ b/gles2-probe.c
+@@ -12,6 +12,9 @@
+ 		fprintf(stderr, "usage: %s [triangle.ppm]\n", argv[0]);
+ 		return 1;
+ 	}
+-	const int size = argc == 2 ? 256 : 32;
++	const char *edge = getenv("SGX_PROBE_EDGE");
++	const int size = edge ? atoi(edge) : argc == 2 ? 256 : 32;
++	if (size != 8 && size != 32 && size != 256)
++		return 1;
+ 	const EGLint config_attributes[] = {
+ 		EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+@@ -53,6 +56,10 @@
+ 		return 1;
+ 	}
+ 	printf("GL_RENDERER=%s\n", renderer);
+-	if (!strstr((const char *)renderer, "PowerVR SGX 540"))
++	if (!strstr((const char *)renderer, "PowerVR SGX 540") &&
++	    !strstr((const char *)renderer, "PowerVR SGX540"))
+ 		return 1;
++	const GLfloat flipped[] = { -0.8f, -0.8f, 0.0f, 0.8f, 0.8f, -0.8f };
++	const GLfloat *positions = getenv("SGX_PROBE_FLIP") ? flipped : vertices;
++
+ 	vertex = compile_shader(GL_VERTEX_SHADER, "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }");
+@@ -74,13 +81,35 @@
+ 	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+ 	glClear(GL_COLOR_BUFFER_BIT);
+ 	glEnableVertexAttribArray(0);
+-	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, vertices);
++	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, positions);
+ 	glDrawArrays(GL_TRIANGLES, 0, 3);
+ 	pixels = calloc(size * size, 4);
+ 	if (!pixels)
+ 		return 1;
+ 	glReadPixels(0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+ 	center = pixels + 4 * ((size / 2) * size + size / 2);
+ 	corner = pixels + 4 * (size - 1) * size;
++	unsigned primary[3] = {0, 0, 0};
++	for (int i = 0; i < size * size; ++i) {
++		const GLubyte *pixel = pixels + 4 * i;
++		for (unsigned channel = 0; channel < 3; ++channel) {
++			if (pixel[channel] >= 248 && pixel[(channel + 1) % 3] <= 8 &&
++			    pixel[(channel + 2) % 3] <= 8)
++				++primary[channel];
++		}
++	}
++	printf("coverage=%dx%d red=%u green=%u blue=%u\n", size, size,
++	       primary[0], primary[1], primary[2]);
++	if (size <= 32) {
++		for (int y = size - 1; y >= 0; --y) {
++			unsigned row = 0;
++			for (int x = 0; x < size; ++x) {
++				const GLubyte *pixel = pixels + 4 * (y * size + x);
++				if (pixel[0] <= 8 && pixel[1] >= 248 && pixel[2] <= 8)
++					row |= 1U << x;
++			}
++			printf("mask[%02d]=%08x\n", y, row);
++		}
++	}
+ 	error = glGetError();
+ 	printf("center=%u,%u,%u corner=%u,%u,%u GL error=0x%x\n",

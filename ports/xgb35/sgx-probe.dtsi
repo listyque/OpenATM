@@ -1,0 +1,22 @@
+/ {
+	gpu-power@b0150048 {
+		compatible = "openatm,xgb35-sgx-power";
+		reg = <0xb0150048 4>, <0xb01c0100 8>;
+		reg-names = "cmu", "sps";
+		clocks = <&cmu 44>;
+		resets = <&rst 22>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		gpu@b0350000 {
+			compatible = "openatm,xgb35-sgx540", "img,powervr-sgx540";
+			reg = <0xb0350000 0x10000>;
+			interrupts = <0 4 4>;
+			openatm,ram-edm-probe;
+			openatm,ram-isp-clear;
+			openatm,ram-pbe-clear;
+			openatm,ram-isp-triangle;
+		};
+	};
+};

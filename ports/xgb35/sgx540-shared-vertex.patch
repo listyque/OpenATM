@@ -1,0 +1,25 @@
+--- a/src/gallium/drivers/sgx/sgx_program.c
++++ b/src/gallium/drivers/sgx/sgx_program.c
+@@ -3489,7 +3489,9 @@
+    /* a host-tiled core (the SGX530): its instruction subset, no F16, one
+     * phase (sgx_compiler.h, ht_finish_fs) */
+    bool legacy_alu = screen->core->id == 0x0114 && getenv("SGX_TEST_SGX540_ALU");
+-   opts.early_vs_exports = legacy_alu && !getenv("SGX_TEST_VS_SHARED_REGS");
++   /* Native vertex tasks still require early varying arithmetic and exports
++    * when the index list reserves space for both attributes and temporaries. */
++   opts.early_vs_exports = legacy_alu;
+    opts.sgx540 = legacy_alu;
+    /* SGX540, like SGX530, lacks the SGX545 per-instruction MOE increments. */
+    if (screen->core->host_tiled || legacy_alu) {
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -1106,7 +1106,8 @@
+    c->draw_540.probe_attributes = fault && !strcmp(fault, "attributes");
+    c->draw_540.state_only = getenv("SGX_TEST_VDM_STATE_ONLY") != NULL;
+    c->draw_540.index_list = getenv("SGX_TEST_INDEX_540") != NULL;
+-   c->draw_540.shared_regs = c->draw_540.index_list && getenv("SGX_TEST_VS_SHARED_REGS");
++   c->draw_540.shared_regs = c->draw_540.index_list &&
++      (getenv("SGX_TEST_SGX540_ALU") || getenv("SGX_TEST_VS_SHARED_REGS"));
+    const char *profile = c->draw_540.index_list ? getenv("SGX_TEST_VTX_PROFILE") : NULL;
+    const char *batch = c->draw_540.shared_regs ? getenv("SGX_TEST_VS_SHARED_BATCH") : NULL;
+    c->draw_540.profile_fetch = profile != NULL;

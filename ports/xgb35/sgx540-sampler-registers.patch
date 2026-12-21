@@ -1,0 +1,35 @@
+--- a/src/sgx/compiler/sgx_program.c
++++ b/src/sgx/compiler/sgx_program.c
+@@ -21,6 +21,14 @@
+ phys(struct sgx_ctx *c, const struct sgx_ref *r)
+ {
+    return r->file == SGX_F_V ? sgx_vreg(c, r->n)->phys + r->comp : r->n;
++}
++
++/* A virtual operand may have been allocated in the fragment PA store. */
++static bool
++sample_pa(struct sgx_ctx *c, struct sgx_ref r)
++{
++   return r.file == SGX_F_PA || (c->opts->sgx540 && r.file == SGX_F_V &&
++                                 sgx_vreg(c, r.n)->pa);
+ }
+ 
+ /* A dependent sample's smp: destination r0 and texture state #0, which the
+@@ -42,7 +50,7 @@
+    else if (cr.h16 && cr.file != SGX_F_U)
+       cn = cr.n / 2;
+    m.src[0] = (struct sgx_isa_src){
+-      .file = cr.file == SGX_F_PA  ? SGX_ISA_FILE_PA
++      .file = sample_pa(c, cr)    ? SGX_ISA_FILE_PA
+               : cr.file == SGX_F_U ? SGX_ISA_FILE_SA
+                                    : SGX_ISA_FILE_R,
+       .num = cn,
+@@ -54,7 +62,7 @@
+       struct sgx_ref lr = i->op[2];
+       m.src[2] = (struct sgx_isa_src){
+          .file = lr.file == SGX_F_C    ? SGX_ISA_FILE_C
+-                 : lr.file == SGX_F_PA ? SGX_ISA_FILE_PA
++                 : sample_pa(c, lr)    ? SGX_ISA_FILE_PA
+                  : lr.file == SGX_F_U  ? SGX_ISA_FILE_SA
+                                        : SGX_ISA_FILE_R,
+          .num = lr.file == SGX_F_U ? sgx_const_sa(c, lr.n) : phys(c, &lr),

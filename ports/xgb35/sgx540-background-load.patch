@@ -1,0 +1,72 @@
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.h
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.h
+@@ -210,2 +210,3 @@
+    uint32_t ta_eot_use, ta_ptoff_use;
++   uint32_t ta_load_use;
+    uint32_t ta_flat_nop, ta_flat_use, ta_flat_argb;
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.h
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.h
+@@ -380,2 +380,3 @@
+ uint32_t sgxws_530_ta_pixel_event(struct sgxws_ctx *c, uint32_t *rows);
++uint32_t sgxws_540_load_target(struct sgxws_ctx *c, uint32_t *rows);
+ bool sgxws_530_flat_pds(struct sgxws_ctx *c, uint32_t argb, uint32_t control, uint32_t pds[3]);
+--- a/src/gallium/winsys/sgx/drm/sgx_frame530.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame530.c
+@@ -26,3 +26,4 @@
+ #include "util/u_math.h"
+ 
++#include "sgx_csb.h"
+ #include "sgx_frame.h"
+@@ -779,4 +779,36 @@
+    t[2] = x->va;
+ }
+ 
++
++/* The native 540 background loads its colour through the three-word
++ * sampler and a single-phase USE program, as the 535 texture path does. */
++uint32_t
++sgxws_540_load_target(struct sgxws_ctx *c, uint32_t *rows)
++{
++   const struct sgxws_target *target = &c->target;
++   if (target->stride != align(c->rt->w, 8) || !target->t1_layout)
++      return 0;
++
++   if (!c->ta_load_use)
++      c->ta_load_use = sgxws_usse_upload(c, false, iter_shader, 1, NULL, 0);
++   if (!c->ta_load_use)
++      return 0;
++
++   const struct sgxws_ht_tex image = {
++      .va = target->va,
++      .w = c->rt->w, .h = c->rt->h,
++      .t1_format = target->t1_format,
++      .wrap_s = SGX_TEXSTATE_WRAP_CLAMP,
++      .wrap_t = SGX_TEXSTATE_WRAP_CLAMP,
++   };
++   uint32_t tw[3];
++   sgxws_ht_tex_words(&image, tw);
++   const uint32_t prim[] = {
++      doutu(c, c->ta_load_use, 0) | 1u << 20, 4, 0, 0x0c00f900,
++      tw[0], tw[1], tw[2], 0,
++      0, 0, 0, 0,
++      0x07000345, DOUTI_DS1, 0x07042364, HALT,
++   };
++   return pds_put(c, prim, 3, 4, rows);
++}
+ /* a triangle's ISP words' dword offset in its object block (eleven words
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -1566,3 +1566,13 @@
+       return;
+ 
++   if (c->pixel_mode_540 & 2) {
++      va = sgxws_540_load_target(c, &rows);
++      if (va) {
++         c->bg_pds[0] = pds_word(c, c->pds_empty_p, 1);
++         c->bg_pds[1] = 0x10030001;
++         c->bg_pds[2] = pds_word(c, va, rows);
++         return;
++      }
++   }
++
+    pds_d0(&p, 0, doutu_w0(c, c->copy_fs, false, 0));

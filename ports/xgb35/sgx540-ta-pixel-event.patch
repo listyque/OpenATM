@@ -1,0 +1,731 @@
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.h
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.h
+@@ -204,4 +204,6 @@
+    uint32_t bg_pds[3];
+    uint32_t pixev, pixev_rows; /* its pixel event program */
++   uint32_t ta_eot_use, ta_ptoff_use;
++   uint32_t ta_flat_nop, ta_flat_use, ta_flat_argb;
+    unsigned draws;             /* objects recorded in this frame */
+    /* a host-tiled core (sgx_core.host_tiled): its frame state, and the
+@@ -373,3 +374,5 @@
+ int sgxws_ht_build(struct sgxws_ctx *c, struct sgxws_ht_job *j);
++uint32_t sgxws_530_ta_pixel_event(struct sgxws_ctx *c, uint32_t *rows);
++bool sgxws_530_flat_pds(struct sgxws_ctx *c, uint32_t argb, uint32_t control, uint32_t pds[3]);
+ 
+ /* the words every VDM stream ends with */
+--- a/src/gallium/winsys/sgx/drm/sgx_frame530.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame530.c
+@@ -590,7 +590,8 @@
+ static uint32_t
+-pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, uint32_t *rows)
++pixel_event(struct sgxws_ctx *c, uint32_t pbe_va, uint32_t eot_use,
++            uint32_t ptoff_use, uint32_t *rows)
+ {
+    /* Wait for DOUTD into pa0..pa4 (EURASIA_PDS_DOUTU0_PDSDMADEPENDENCY). */
+-   const uint32_t eot = doutu(c, c->ht->eot_use, 0) | 1u << 21;
+-   const uint32_t emit = doutu(c, c->ht->ptoff_use, 0);
++   const uint32_t eot = doutu(c, eot_use, 0) | 1u << 21;
++   const uint32_t emit = doutu(c, ptoff_use, 0);
+    uint32_t p[16 + 28] = {
+@@ -638,6 +639,65 @@
+    return pds_put(c, p, 4, 28, rows);
+ }
+ 
++uint32_t
++sgxws_530_ta_pixel_event(struct sgxws_ctx *c, uint32_t *rows)
++{
++   const struct sgxws_target *t = &c->target;
++   uint32_t *pbe;
++   uint32_t va;
++
++   if (!c->ta_eot_use) {
++      uint32_t eot[14];
++
++      eot_program(eot, PBE_SIDE_ALWAYS | 4);
++      c->ta_eot_use = sgxws_usse_upload(c, false, eot, 7, NULL, 0);
++      c->ta_ptoff_use = sgxws_usse_upload(c, false, ptoff_shader, 1, NULL, 0);
++   }
++   va = sgxws_pds_pix_alloc(c, 32, &pbe);
++   if (!c->ta_eot_use || !c->ta_ptoff_use || !va)
++      return 0;
++   pbe[0] = 0;
++   pbe[1] = (c->rt->h - 1) << 12 | (c->rt->w - 1);
++   pbe[2] = 0x8000;
++   pbe[3] = t->va & ~3u;
++   pbe[4] = (t->stride - 1) >> 1;
++   return pixel_event(c, va, c->ta_eot_use, c->ta_ptoff_use, rows);
++}
++
++bool
++sgxws_530_flat_pds(struct sgxws_ctx *c, uint32_t argb, uint32_t control, uint32_t pds[3])
++{
++   uint32_t rows, va;
++
++   if (!c->ta_flat_nop)
++      c->ta_flat_nop = sgxws_usse_upload(c, false, nop_shader, 2, NULL, 0);
++   /* Reuse a repeated clear colour without rewriting any in-flight USE code. */
++   if (!c->ta_flat_use || c->ta_flat_argb != argb) {
++      const uint32_t color[] = {
++         argb & 0x1fffffu,
++         0xfca40001u | ((argb >> 21) & 0x1fu) << 4 | (argb >> 26) << 12,
++      };
++      c->ta_flat_use = sgxws_usse_upload(c, false, color, 1, NULL, 0);
++      c->ta_flat_argb = argb;
++   }
++   if (!c->ta_flat_nop || !c->ta_flat_use)
++      return false;
++   const uint32_t secondary[] = {doutu(c, c->ta_flat_nop, 0), 4, 0, 0, DOUTU_DS0, HALT};
++   const uint32_t primary[] = {
++      doutu(c, c->ta_flat_use, 0), 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, DOUTU_DS0, HALT,
++   };
++   va = pds_put(c, secondary, 1, 2, &rows);
++   if (!va)
++      return false;
++   pds[0] = pds_state(c, va, rows);
++   pds[1] = control;
++   va = pds_put(c, primary, 3, 2, &rows);
++   if (!va)
++      return false;
++   pds[2] = pds_state(c, va, rows);
++   return true;
++}
++
+ static int
+ pb_room(struct sgxws_ctx *c, uint32_t size)
+ {
+@@ -1198,5 +1247,6 @@
+ 
+    j->bg_block = base + HT_BG;
+-   j->pixel_event = pixel_event(c, base + HT_PBE, &j->pixel_event_rows);
++   j->pixel_event = pixel_event(c, base + HT_PBE, h->eot_use,
++                               h->ptoff_use, &j->pixel_event_rows);
+    j->region_headers = base + HT_HEADERS;
+    j->n_parts = DIV_ROUND_UP(tiles, part_tiles);
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -753,5 +753,14 @@
+       si.secondary_size = (sec_dwords + 3) >> 2;
+       si.unknown_25_28 = b25_28;
+    }
++   const char *test = getenv("SGX_TEST_ISP_PDS_CTL");
++   unsigned mode = test ? strtoul(test, NULL, 0) : 0;
++
++   if (mode & 1)
++      w |= 0x8000u;
++   if (mode & 2)
++      w = (w & ~0x3e000000u) | 0x20000000u;
++   if (getenv("SGX_TEST_ISP_540_TASKS"))
++      w = (w & ~0x3e000000u) | (MIN2(16u, 64u / units) << 25) | 0x8000u;
+    return w;
+ }
+@@ -767,3 +776,20 @@
+  */
++static uint32_t
++douti_540(const struct sgx_pds_douti *d, bool perspective)
++{
++   unsigned tex_issue = d->sample_set ? d->sample_set - 1 : 15;
++   unsigned use_issue = d->src == 0x20 ? 10 : d->src == 0x22 ? 14 :
++                        d->src ? d->src - 1 : 13;
++   unsigned components = d->iterate ? d->comps - 1 : 0;
++
++   if (!d->iterate)
++      use_issue = 15;
++   return tex_issue | (uint32_t)(d->sample_set && (d->dim2 || d->proj)) << 8 |
++          (uint32_t)d->last_sample << 11 | use_issue << 12 |
++          components << 22 | (uint32_t)(perspective && d->iterate && d->src > 0 && d->src <= 10) << 24 |
++          (uint32_t)d->last_iter << 25 |
++          (d->b25_26 == 2 ? 2u : 3u) << 26 | (uint32_t)d->prec1 << 29;
++}
++
+ static uint32_t
+ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
+@@ -774,20 +799,46 @@
+    struct pds p = {0};
+    unsigned d0 = 1, d1 = 1;
+ 
++   unsigned mode = c->pixel_mode_540;
++   bool iterate_540 = mode & 2;
++   bool perspective = mode & 4;
++   bool soft_secondary = (mode & 8) && n_douti;
++   if (c->pixel_tasks_540) {
++      /* On SGX540, word 1 bits 24-25 select punch-through. The
++       * iterator and texture waits are in word 0. */
++      task_w0 |= ((task_w1 >> 24) & 3u) << 19;
++      task_w1 &= ~0x03000000u;
++   }
++   bool plain = c->cache_plain_pixel && !c->dev->state_always &&
++                n_douti && n_douti <= ARRAY_SIZE(c->last_plain_pixel.inputs);
++   for (unsigned i = 0; plain && douti_tex && i < n_douti; i++)
++      plain = !douti_tex[i];
++   size_t inputs_bytes = n_douti * sizeof(*douti);
++   if (plain && c->last_plain_pixel.va && c->last_plain_pixel.count == n_douti &&
++       c->last_plain_pixel.task_w0 == task_w0 && c->last_plain_pixel.task_w1 == task_w1 &&
++       !memcmp(c->last_plain_pixel.inputs, douti, inputs_bytes)) {
++      if (rows)
++         *rows = c->last_plain_pixel.rows;
++      return c->last_plain_pixel.va;
++   }
+    pds_d0(&p, 0, task_w0);
+    pds_d0(&p, 1, task_w1);
+-   pds_d1(&p, 0, 0);
++   pds_d1(&p, 0, soft_secondary ? 0x20u : 0);
+-   pds_d1(&p, 1, n_douti ? sgx_pds_douti_w0(&douti[0]) : 0);
+-   CODE(&p, pds_movs(MV, 0, 0, 0, 1, 2, 3, DOUTU));
++   pds_d1(&p, 1, n_douti ? (iterate_540 ? douti_540(&douti[0], perspective)
++                                       : sgx_pds_douti_w0(&douti[0])) : 0);
++   CODE(&p, iterate_540 ? (soft_secondary ? 0x07000365u : 0x07000305u)
++                         : pds_movs(MV, 0, 0, 0, 1, 2, 3, DOUTU));
+    for (unsigned i = 0; i < n_douti; i++) {
+       unsigned r1 = d0++, r2 = 0;
+ 
+       if (i) {
+          r2 = d1++;
+          pds_d1(&p, 2 * r2, 0);
+-         pds_d1(&p, 2 * r2 + 1, sgx_pds_douti_w0(&douti[i]));
++         pds_d1(&p, 2 * r2 + 1, iterate_540 ? douti_540(&douti[i], perspective)
++                                           : sgx_pds_douti_w0(&douti[i]));
+       }
+       pds_d0(&p, 2 * r1, sgx_pds_douti_w1(&douti[i]));
+       pds_d0(&p, 2 * r1 + 1, 0);
+-      CODE(&p, pds_movs(MV, r1, r2, 3, 0, 1, 1, DOUTI));
++      CODE(&p, iterate_540 ? (0x070418a2u | r2 << 13)
++                           : pds_movs(MV, r1, r2, 3, 0, 1, 1, DOUTI));
+       if (douti_tex && douti_tex[i] && tex) {
+@@ -802,6 +851,17 @@ pds_pixel(struct sgxws_ctx *c, uint32_t task_w0, uint32_t task_w1,
+       }
+    }
+    CODE(&p, pds_halt());
++   if (plain) {
++      uint32_t va = pds_emit(&c->pds_pix, &p, &c->last_plain_pixel.rows);
++      c->last_plain_pixel.va = va;
++      c->last_plain_pixel.count = n_douti;
++      c->last_plain_pixel.task_w0 = task_w0;
++      c->last_plain_pixel.task_w1 = task_w1;
++      memcpy(c->last_plain_pixel.inputs, douti, inputs_bytes);
++      if (rows)
++         *rows = c->last_plain_pixel.rows;
++      return va;
++   }
+    return pds_emit(&c->pds_pix, &p, rows);
+ }
+ 
+@@ -1485,6 +1521,11 @@
+    struct pds p = {0};
+    uint32_t rows, va, tex[4];
+ 
++   if (c->dev->core->id == 0x0114 && getenv("SGX_TEST_BG_FLAT") &&
++       sgxws_530_flat_pds(c, getenv("SGX_TEST_ISP_RGB") ? 0xff0000ffu : 0xff000000u,
++                        0x10030001u, c->bg_pds))
++      return;
++
+    pds_d0(&p, 0, doutu_w0(c, c->copy_fs, false, 0));
+    pds_d0(&p, 1, doutu_w1_pixel(false, true));
+    pds_d1(&p, 0, 0);
+@@ -1593,6 +1634,12 @@
+    /* the render details are the target's: written at the kick, once its
+     * previous render is done */
+-   c->pixev = pixel_event(c, eot_program(c), &c->pixev_rows);
++   if (c->dev->core->id == 0x0114 && getenv("SGX_TEST_TA_PIXEL_EVENT")) {
++      c->pixev = sgxws_530_ta_pixel_event(c, &c->pixev_rows);
++      if (!c->pixev)
++         return -ENOMEM;
++   } else {
++      c->pixev = pixel_event(c, eot_program(c), &c->pixev_rows);
++   }
+    background(c);
+    return 0;
+ }
+@@ -2084,4 +2131,9 @@
+       c, (wmask & 0xf) == 0xf ? c->clear_pds : clear_pds_masked(c, wmask & 0xf),
+       2);
++   const char *test_flat = getenv("SGX_TEST_ISP_FLAT_OBJECTS");
++   if (c->dev->core->id == 0x0114 && test_flat && (strtoul(test_flat, NULL, 0) & 1) &&
++       !sgxws_530_flat_pds(c, getenv("SGX_TEST_ISP_RGB") ? 0xffff0000u : argb,
++                         0x20038001u, &blk[n - 3]))
++      return -ENOMEM;
+    region_clip(&blk[n], 0, s->n.xt - 1, 0, s->n.yt - 1); /* the whole surface */
+    n += 2;
+@@ -2405,4 +2457,7 @@
+       ispb |= 0x8u | ((st->vis - 1) & 7u);
+    n++; /* the header, below */
+-   blk[n++] = ispa(st, d->prim, 0);
++   uint32_t draw_ispa = ispa(st, d->prim, 0);
++   if (c->dev->core->id == 0x0114 && getenv("SGX_TEST_ISP_OPAQUE_DRAW"))
++      draw_ispa &= ~(7u << 25);
++   blk[n++] = draw_ispa;
+    blk[n++] = ispb;
+@@ -2424,7 +2479,13 @@
+       unsigned units = fs->pa_dwords > 4 ? (fs->pa_dwords + 3) / 4 : 1,
+                per = 12 / units;
+ 
++      if ((c->pixel_mode_540 & 1) && !fs->pds_middle) {
++         unsigned size = MAX2(1, fs->pa_dwords + fs->temps);
++         unsigned tasks = MIN2(16u, 256u / align(size, 4));
++         blk[n++] = 0x00038000u | tasks << 25 | ((fs->sec_dwords + 3) >> 2) << 18 | size;
++      } else {
+       blk[n++] = fs->pds_middle ? fs->pds_middle
+                                 : pds_sizeinfo(units, fs->sec_dwords,
+                                                per < 0xb ? per : 0xbu);
++      }
+    }
+@@ -2443,4 +2505,8 @@
+    blk[n++] = pds_word(c, prim, rows);
++   const char *test_flat = getenv("SGX_TEST_ISP_FLAT_OBJECTS");
++   if (c->dev->core->id == 0x0114 && test_flat && (strtoul(test_flat, NULL, 0) & 2) &&
++       !sgxws_530_flat_pds(c, 0xff00ff00u, 0x20038001u, &blk[n - 3]))
++      return -ENOMEM;
+    /* viewport: gallium's transform [C x offset, D rest] */
+    sgx_pack(&blk[n], TA_STATE_VIEWPORT, vp)
+    {
+@@ -3295,5 +3361,6 @@
+-   put(w, &n, 0, PHAS_HI | 0x700); /* phas.i #0, #0 [wait=7] */
++   if (c->dev->core->id != 0x0114 || !getenv("SGX_TEST_ISP_FS_ONE_PHASE"))
++      put(w, &n, 0, PHAS_HI | 0x700); /* phas.i #0, #0 [wait=7] */
+    if (visible)
+       put(w, &n, ST_VISIBLE_LO, ST_VISIBLE_HI);
+    put_code(w, &n, code, count);
+    n += sgxws_fs_epilogue(w + 2 * n, blend, color_pa);
+--- a/src/gallium/drivers/sgx/sgx_texture.c
++++ b/src/gallium/drivers/sgx/sgx_texture.c
+@@ -279,8 +279,11 @@
+       return false;
+    /* a host-tiled core's PBE writes rows only (sgx_frame530.c); a cube map
+     * has no linear form, so it stays twiddled and isn't rendered to, and so
+     * does a mipmapped 2D texture, whose chain the sampler reads twiddled */
++   const struct sgx_core *core = sgx_screen(prsc->screen)->core;
++   const bool linear_pbe = core->host_tiled ||
++                           (core->id == 0x0114 && getenv("SGX_TEST_TA_PIXEL_EVENT"));
+    if ((prsc->bind & PIPE_BIND_RENDER_TARGET) && prsc->target != PIPE_TEXTURE_CUBE &&
+-       sgx_screen(prsc->screen)->core->host_tiled)
++       linear_pbe)
+       return prsc->target == PIPE_TEXTURE_2D && prsc->last_level;
+    /* (a 2D array's layers are rendered into as 2D textures) */
+--- a/src/gallium/drivers/sgx/sgx_program.c
++++ b/src/gallium/drivers/sgx/sgx_program.c
+@@ -3483,6 +3483,9 @@
+    /* a host-tiled core (the SGX530): its instruction subset, no F16, one
+     * phase (sgx_compiler.h, ht_finish_fs) */
+-   if (screen->core->host_tiled) {
++   bool legacy_alu = screen->core->id == 0x0114 && getenv("SGX_TEST_SGX540_ALU");
++   opts.early_vs_exports = legacy_alu && !getenv("SGX_TEST_VS_SHARED_REGS");
++   /* SGX540, like SGX530, lacks the SGX545 per-instruction MOE increments. */
++   if (screen->core->host_tiled || legacy_alu) {
+       opts.sgx530 = true;
+       opts.f16 = opts.fs_mediump = false;
+       opts.f16_samples = opts.dep_f16_samples = false;
+@@ -3583,6 +3583,8 @@
+    if (vertex) {
+       unsigned dwords = 4, tsp[SGX_MAX_SETS] = {0};
+ 
+       so->prog.vertex = true;
++      if (screen->core->id == 0x0114)
++         so->prog.temps = out.n_temps;
+       if (info.n_deps) {
+          /* vertex texture fetch: each texture state's 4 words in SA after
+--- a/src/sgx/compiler/sgx_compiler.h
++++ b/src/sgx/compiler/sgx_compiler.h
+@@ -68,3 +68,4 @@
+    bool sgx530;
++   bool early_vs_exports;
+    bool verbose;
+    /* mediump/lowp arithmetic in F16 (NIR from Mesa's precision lowering):
+--- a/src/sgx/compiler/sgx_compile.c
++++ b/src/sgx/compiler/sgx_compile.c
+@@ -7636,5 +7636,9 @@
+ sgx_ins_lanes(const struct sgx_ctx *c, const struct sgx_ins *i)
+ {
++   if (c->opts->sgx530 && i->kind == SGX_INS_ALU && i->form == SGX_OP_MOV &&
++       i->rpt > 1 && getenv("SGX_TEST_SGX540_SCALAR_MOV"))
++      return i->rpt;
++
+    if (!c->opts->sgx530 || i->kind != SGX_INS_ALU || i->rpt < 2 ||
+        form_class(i->form) != CLS_INC || is_fdp(i->form))
+       return 1;
+@@ -6186,3 +6186,51 @@
+ }
+ 
++/* On SGX540 a late passthrough can see scratch values in its input
++ * registers. Move direct copies before that arithmetic when no explicit
++ * dependency would be crossed. */
++static bool
++can_export_early(struct sgx_ctx *c, struct sgx_ins *move)
++{
++   unsigned dst_file, dst, src_file, src;
++   if (move->form != SGX_OP_MOV || move->pred || move->op[1].file != SGX_F_PA ||
++       !reg_of(c, &move->op[0], &dst_file, &dst) || dst_file != SGX_F_O || dst < 4 ||
++       !reg_of(c, &move->op[1], &src_file, &src))
++      return false;
++
++   unsigned dst_end = dst + (move->op[0].step ? move->rpt : 1);
++   unsigned src_end = src + (move->op[1].step ? move->rpt : 1);
++   list_for_each_entry (struct sgx_ins, i, &c->ins, link) {
++      if (i == move)
++         return true;
++      if (i->kind != SGX_INS_ALU)
++         return false;
++      for (unsigned k = 0; k < i->nops; k++) {
++         struct sgx_ref r = i->op[k];
++         unsigned file, base;
++
++         r.neg = r.abs = r.lane = 0;
++         if (!reg_of(c, &r, &file, &base))
++            continue;
++         unsigned end = base + (r.step ? i->rpt : 1);
++         if ((file == SGX_F_O && base < dst_end && dst < end) ||
++             (file == SGX_F_PA && k < i->ndst && base < src_end && src < end))
++            return false;
++      }
++   }
++   return false;
++}
++
++static void
++early_vs_export(struct sgx_ctx *c)
++{
++   list_for_each_entry_safe (struct sgx_ins, move, &c->ins, link) {
++      if (move->kind != SGX_INS_ALU)
++         break;
++      if (can_export_early(c, move)) {
++         list_del(&move->link);
++         list_add(&move->link, &c->ins);
++      }
++   }
++}
++
+ /* a mov whose source and destination landed in the same registers (a value
+@@ -8076,6 +8132,8 @@
+       drop_self_moves(c);
+    if (!c->failed)
+       chain_efos(c);
++   if (!c->failed && c->stage == MESA_SHADER_VERTEX && opts->early_vs_exports)
++      early_vs_export(c);
+    if (!c->failed)
+       interleave_samples(c);
+    if (!c->failed) {
+--- a/src/sgx/compiler/sgx_nir.c
++++ b/src/sgx/compiler/sgx_nir.c
+@@ -2668,5 +2668,16 @@
+ sgx530_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+ {
++   if (getenv("SGX_TEST_SGX540_SCALAR_DOT") &&
++       (alu->op == nir_op_fdot2 || alu->op == nir_op_fdot3 || alu->op == nir_op_fdot4)) {
++      b->cursor = nir_before_instr(&alu->instr);
++      nir_def *a = nir_ssa_for_alu_src(b, alu, 0);
++      nir_def *x = nir_ssa_for_alu_src(b, alu, 1);
++      nir_def *dot = nir_fmul(b, nir_channel(b, a, 0), nir_channel(b, x, 0));
++      for (unsigned k = 1; k < a->num_components; k++)
++         dot = nir_ffma(b, nir_channel(b, a, k), nir_channel(b, x, k), dot);
++      nir_def_replace(&alu->def, dot);
++      return true;
++   }
+    if (alu->op != nir_op_fsqrt && alu->op != nir_op_fsat)
+       return false;
+    b->cursor = nir_before_instr(&alu->instr);
+@@ -2732,6 +2743,60 @@
+                    nir_vec4(b, nir_channel(b, p, 0), nir_channel(b, p, 1), z,
+                             w));
+    return true;
+ }
+ 
++static bool
++mark_varying_source(nir_src *src, void *data)
++{
++   BITSET_WORD *used = data;
++   BITSET_SET(used, nir_def_instr(src->ssa)->index);
++   return true;
++}
++
++/* Finish independent varyings while the vertex inputs are still live on
++ * SGX540. Position arithmetic can clobber attributes used by later code. */
++static void
++schedule_vertex_varyings(nir_shader *s)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   nir_block *block = nir_start_block(impl);
++   if (block != nir_impl_last_block(impl))
++      return;
++
++   nir_foreach_instr (instr, block) {
++      if (instr->type == nir_instr_type_alu || instr->type == nir_instr_type_load_const ||
++          instr->type == nir_instr_type_undef)
++         continue;
++      if (instr->type != nir_instr_type_intrinsic)
++         return;
++      nir_intrinsic_op op = nir_instr_as_intrinsic(instr)->intrinsic;
++      if (op != nir_intrinsic_load_input && op != nir_intrinsic_load_uniform &&
++          op != nir_intrinsic_load_ubo && op != nir_intrinsic_store_output)
++         return;
++   }
++
++   unsigned count = nir_index_instrs(impl);
++   BITSET_WORD *used = calloc(BITSET_WORDS(count), sizeof(*used));
++   if (!used)
++      return;
++   nir_foreach_instr_reverse (instr, block) {
++      if (instr->type == nir_instr_type_intrinsic) {
++         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++         if (in->intrinsic == nir_intrinsic_store_output &&
++             nir_intrinsic_io_semantics(in).location != VARYING_SLOT_POS)
++            BITSET_SET(used, instr->index);
++      }
++      if (BITSET_TEST(used, instr->index))
++         nir_foreach_src(instr, mark_varying_source, used);
++   }
++   nir_cursor cursor = nir_before_block(block);
++   nir_foreach_instr_safe (instr, block) {
++      if (BITSET_TEST(used, instr->index)) {
++         nir_instr_move(cursor, instr);
++         cursor = nir_after_instr(instr);
++      }
++   }
++   free(used);
++}
++
+ void
+@@ -2874,4 +2935,8 @@
+                nir_metadata_control_flow, NULL);
+ 
++   if (c->opts->early_vs_exports && c->stage == MESA_SHADER_VERTEX &&
++       !c->opts->xfb_n && !getenv("SGX_TEST_SGX540_LATE_LIGHT"))
++      schedule_vertex_varyings(s);
++
+    NIR_PASS(_, s, nir_convert_from_ssa, true, false);
+    /* 16-bit vectors stay vecN: the backend packs F16 halves itself */
+--- a/src/gallium/drivers/sgx/sgx_context.h
++++ b/src/gallium/drivers/sgx/sgx_context.h
+@@ -490,6 +490,7 @@ struct sgx_context {
+    struct {
+       bool on;
+       uint64_t t0, cpu0, draw_ns, flush_ns, tex_ns, compile_ns, rb_ns, rb_bytes;
++      uint64_t draw_pipeline_ns, draw_frame_ns, draw_winsys_ns;
+       unsigned frames, draws, verts, flushes, tex_writes, tex_flushes;
+       unsigned fl_eof, fl_other, fl_switch, fl_read,
+          fl_deferred;           /* flushes by cause */
+--- a/src/gallium/drivers/sgx/sgx_context.c
++++ b/src/gallium/drivers/sgx/sgx_context.c
+@@ -205,6 +205,12 @@ sgx_stats_report(struct sgx_context *ctx)
+       ctx->stats.draw_ns * ms,
+       ctx->stats.flush_ns * ms, ctx->stats.tex_ns * ms,
+       ctx->stats.compile_ns * ms);
++   if (ctx->stats.draws && ctx->stats.draw_pipeline_ns)
++      fprintf(stderr,
++              "SGX_DRAW_PHASES draws=%u total_ms=%.3f pipeline_ms=%.3f frame_ms=%.3f winsys_ms=%.3f\n",
++              ctx->stats.draws, ctx->stats.draw_ns * ms,
++              ctx->stats.draw_pipeline_ns * ms, ctx->stats.draw_frame_ns * ms,
++              ctx->stats.draw_winsys_ns * ms);
+    memset(&ctx->stats, 0, sizeof(ctx->stats));
+    ctx->stats.on = true;
+    ctx->stats.t0 = now;
+--- a/src/gallium/drivers/sgx/sgx_draw.c
++++ b/src/gallium/drivers/sgx/sgx_draw.c
+@@ -31,6 +31,18 @@
+ #include "sgx_screen.h"
+ #include "sgx_texture.h"
+ 
++/* Time the command recording within the existing SGX_DEBUG=stats window. */
++static int
++record_draw(struct sgx_context *ctx, const struct sgxws_draw *draw)
++{
++   if (!ctx->stats.on)
++      return sgxws_draw(ctx->hw, draw);
++   uint64_t start = os_time_get_nano();
++   int status = sgxws_draw(ctx->hw, draw);
++   ctx->stats.draw_winsys_ns += os_time_get_nano() - start;
++   return status;
++}
++
+ /* A target's TA/3D structures, one set per target address while there are
+  * few: a target has one render in flight, so the back buffer and fb0 (the
+  * swap's copy) need sets of their own to render one after the other without
+@@ -1841,7 +1853,7 @@ vcache_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+    d->idx_va = v->idx_va;
+    d->count = v->nverts;
+    d->n_indices = v->nidx;
+-   if (sgxws_draw(ctx->hw, d))
++   if (record_draw(ctx, d))
+       fprintf(stderr, "sgx: draw of %u indices dropped\n", v->nidx);
+    /* the kick that reads it, after the draw (zc_draw_resident) */
+    v->last_seq = sgxws_next_seq(ctx->hw);
+@@ -1981,7 +1993,7 @@ zc_draw_resident(struct sgx_context *ctx, const struct pipe_draw_info *info,
+    for (unsigned p0 = 0; p0 < count; p0 += piece) {
+       d->idx_va = ib->vbo.va + (draw->start + p0) * 2;
+       d->n_indices = MIN2(piece, count - p0);
+-      if (sgxws_draw(ctx->hw, d))
++      if (record_draw(ctx, d))
+          fprintf(stderr, "sgx: draw of %u indices dropped\n", d->n_indices);
+    }
+    /* the kick that reads them: stamped after sgxws_draw, which submits the
+@@ -2140,7 +2152,7 @@ zc_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+    d->verts_va = 0;
+    SGX_DBG(DRAW, "zero-copy draw %s x%u (%u vertices, %u blocks)\n",
+            u_prim_name(info->mode), out_count, d->count, n_blocks);
+-   if (sgxws_draw(ctx->hw, d))
++   if (record_draw(ctx, d))
+       fprintf(stderr, "sgx: zero-copy draw of %u vertices dropped\n",
+               out_count);
+    /* (after the draw: zc_draw_resident) */
+@@ -2300,7 +2312,7 @@ xfb_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+             fprintf(stderr, "\n");
+          }
+       }
+-      if (sgxws_draw(ctx->hw, d))
++      if (record_draw(ctx, d))
+          fprintf(stderr, "sgx: capture of %u vertices dropped\n", np);
+    }
+    return repeat ? 0 : out;
+@@ -2375,7 +2387,7 @@ merged_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
+    d->n_indices = total;
+    SGX_DBG(DRAW, "draw %s x%u merged (%u indices, %u vertices)\n",
+            u_prim_name(mode), num_draws, total, d->count);
+-   if (sgxws_draw(ctx->hw, d))
++   if (record_draw(ctx, d))
+       fprintf(stderr, "sgx: draw of %u indices dropped\n", total);
+    d->indices = NULL;
+    return true;
+@@ -2405,6 +2417,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
+ {
+    struct sgx_context *ctx = sgx_context(pctx);
+    struct sgx_screen *screen = sgx_screen(pctx->screen);
++   uint64_t phase_start = ctx->stats.on ? os_time_get_nano() : 0;
+    struct sgxws_state st;
+    struct sgxws_draw d = {0};
+    struct sgxws_prog fsp;
+@@ -2869,6 +2882,11 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
+          indices = sgx_resource(info->index.resource)->data;
+    }
+ 
++   if (phase_start) {
++      uint64_t now = os_time_get_nano();
++      ctx->stats.draw_pipeline_ns += now - phase_start;
++      phase_start = now;
++   }
+    simple_mtx_lock(&screen->lock);
+    if (!begin_frame(ctx, false))
+       goto out;
+@@ -2911,6 +2929,8 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
+    }
+    if (ctx->occlusion && !ctx->queries_off)
+       sgx_query_drawn(ctx, query_va != 0);
++   if (phase_start)
++      ctx->stats.draw_frame_ns += os_time_get_nano() - phase_start;
+    if (num_draws > 1 && prim != SGXWS_POINTS &&
+        !(sgx_drv_debug & SGX_DEBUG_NO_MERGE) &&
+        merged_draw(ctx, info, draws, num_draws, indices, f, n_fetch,
+@@ -2986,7 +3006,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
+          d.n_indices = 0;
+          SGX_DBG(DRAW, "draw %s x%u gathered in list order\n",
+                  u_prim_name(info->mode), out_count);
+-         if (sgxws_draw(ctx->hw, &d))
++         if (record_draw(ctx, &d))
+             fprintf(stderr, "sgx: draw of %u vertices dropped\n", out_count);
+          continue;
+       }
+@@ -3015,7 +3035,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
+          d.verts = v;
+          d.count = count;
+          d.indices = NULL;
+-         if (sgxws_draw(ctx->hw, &d))
++         if (record_draw(ctx, &d))
+             fprintf(stderr, "sgx: draw of %u vertices dropped\n", count);
+          continue;
+       }
+@@ -3080,7 +3100,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
+             SGX_DBG(DRAW, "draw %s x%u (%u vertices)%s\n",
+                     u_prim_name(info->mode), np, d.count,
+                     compiled ? " (compiled)" : "");
+-            if (sgxws_draw(ctx->hw, &d))
++            if (record_draw(ctx, &d))
+                fprintf(stderr, "sgx: draw of %u indices dropped\n", np);
+             free(sparse);
+             sparse = NULL;
+@@ -3107,7 +3127,7 @@ sgx_draw_vbo_impl(struct pipe_context *pctx, const struct pipe_draw_info *info,
+       d.count = out_count;
+       SGX_DBG(DRAW, "draw %s x%u%s\n", u_prim_name(info->mode), out_count,
+               compiled ? " (compiled)" : "");
+-      if (sgxws_draw(ctx->hw, &d))
++      if (record_draw(ctx, &d))
+          fprintf(stderr, "sgx: draw of %u vertices dropped\n", out_count);
+    }
+    /* The draws may have gone into a later kick than the one the textures
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.h
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.h
+@@ -261,2 +261,10 @@ struct sgxws_ctx {
+       ns_slot_wait;        /* where sgxws_flush's time goes (stats) */
++   bool profile_draw, cache_plain_pixel, pixel_tasks_540;
++   unsigned pixel_mode_540;
++   struct {
++      struct sgx_pds_douti inputs[2];
++      uint32_t va, rows, task_w0, task_w1;
++      unsigned count;
++   } last_plain_pixel;
++   uint64_t draw_input_ns, draw_pixel_ns, draw_uniform_ns, draw_vertex_ns;
+    uint64_t ns_fence_wait; /* fences waited for (sgxws_wait_seq) */
+--- a/src/gallium/winsys/sgx/drm/sgx_frame.c
++++ b/src/gallium/winsys/sgx/drm/sgx_frame.c
+@@ -1006,2 +1006,9 @@ sgxws_ctx_create(struct sgxws_dev *d, int priority)
+    c->dev = d;
++   c->profile_draw = getenv("SGX_DRAW_PROFILE") != NULL;
++   if (d->core->id == 0x0114) {
++      const char *mode = getenv("SGX_TEST_ISP_540_FORMAT");
++      c->pixel_mode_540 = mode ? strtoul(mode, NULL, 0) : 0;
++      c->pixel_tasks_540 = getenv("SGX_TEST_ISP_540_TASKS") != NULL;
++      c->cache_plain_pixel = c->pixel_tasks_540 && !getenv("SGX_TEST_NO_PLAIN_PDS_CACHE");
++   }
+    c->priority = priority;
+@@ -1490,4 +1500,5 @@ sgxws_begin(struct sgxws_ctx *c, struct sgxws_rt *rt,
+    c->ta_kicks = c->seg_draws = 0;
+    c->last_blk_n = c->last_u_va = 0;
++   c->last_plain_pixel.va = 0;
+    c->n_ubo_copy = c->ubo_copy_next = 0;
+    c->n_use = 0;
+@@ -2111,5 +2112,6 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+       return 0;
+    }
+    int e;
++   uint64_t draw_start = c->profile_draw ? sgxws_now_ns() : 0;
+ 
+    if (d->n_ubos > SGXWS_MAX_UBOS)
+@@ -2230,2 +2234,8 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+ 
++   if (draw_start) {
++      uint64_t now = sgxws_now_ns();
++      c->draw_input_ns += now - draw_start;
++      draw_start = now;
++   }
++
+    /* fragment: the constants and the secondary program that DMAs them, then
+@@ -2384,2 +2394,8 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+ 
++   if (draw_start) {
++      uint64_t now = sgxws_now_ns();
++      c->draw_pixel_ns += now - draw_start;
++      draw_start = now;
++   }
++
+    /* vertex secondary attributes: the block's own address, then the driver
+@@ -2407,2 +2423,8 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+ 
++   if (draw_start) {
++      uint64_t now = sgxws_now_ns();
++      c->draw_uniform_ns += now - draw_start;
++      draw_start = now;
++   }
++
+    c->gpu_indices += n_idx;
+@@ -2418,4 +2440,7 @@ sgxws_draw(struct sgxws_ctx *c, const struct sgxws_draw *d)
+    c->draws++;
++   if (draw_start)
++      c->draw_vertex_ns += sgxws_now_ns() - draw_start;
++
+    add_damage(c);
+    /* SGX_TA_SPLIT: the GPU tiles what is recorded while the rest is */
+    if (c->dev->ta_split && ++c->seg_draws >= c->dev->ta_split)
+@@ -3229,2 +3257,8 @@ sgxws_get_stats(struct sgxws_ctx *c, struct sgxws_stats *st, bool reset)
+       c->n_latency = c->n_latency_scanout = c->room_flushes = 0;
++      if (c->profile_draw) {
++         mesa_logi("SGX_WINSYS_PHASES input_ms=%.3f pixel_ms=%.3f uniform_ms=%.3f vertex_ms=%.3f",
++                   c->draw_input_ns / 1e6, c->draw_pixel_ns / 1e6,
++                   c->draw_uniform_ns / 1e6, c->draw_vertex_ns / 1e6);
++         c->draw_input_ns = c->draw_pixel_ns = c->draw_uniform_ns = c->draw_vertex_ns = 0;
++      }
+       c->gpu_indices = c->gpu_verts = 0;
