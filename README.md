@@ -6,10 +6,13 @@
 
 ---
 
-# Linux 3.x · PowerVR SGX540
+## Linux 3.10.52 integration
 
-This branch is reserved for the Linux 3.x · PowerVR SGX540 source tree. Only this overview is published.
+* [Kernel port](kernel/3.10.52/) — SoC drivers, display, input, audio, memory and integration patches.
+* [Kernel modules](kernel-modules/) — Actions USB host integration.
+* [Userspace](userspace/) — LCD shell, menu helpers and panel initialization.
+* [Shared headers](include/) — board selection and application interfaces.
 
-Device-specific installation and recovery guides belong on the handheld pages.
+Snapshot 3b39ddb. The base kernel, generated headers, firmware, vendor libraries and boot images are separate. The USB gadget uses a generic example identifier.
 
-[Back to the project index](https://github.com/listyque/OpenATM/tree/main)
+[OpenATM](https://github.com/listyque/OpenATM/tree/main)

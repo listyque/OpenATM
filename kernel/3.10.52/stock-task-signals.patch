@@ -1,0 +1,14 @@
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1216,6 +1216,11 @@
+ /* namespaces */
+ 	struct nsproxy *nsproxy;
+ /* signal handlers */
++#ifdef CONFIG_XGB35_STOCK_SIGNAL_ABI
++	/* XGB35 g_android inlines dequeue_signal_lock(). The stock config
++	 * puts sighand at 0x2e8 and blocked at 0x2ec on ARM32. */
++	unsigned char xgb35_signal_abi_gap[68];
++#endif
+ 	struct signal_struct *signal;
+ 	struct sighand_struct *sighand;
+ 

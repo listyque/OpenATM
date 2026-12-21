@@ -1,0 +1,140 @@
+--- a/drivers/base/devres.c
++++ b/drivers/base/devres.c
+@@ -87,11 +87,13 @@
+ 	size_t tot_size = sizeof(struct devres) + size;
+ 	struct devres *dr;
+ 
++	if (tot_size < size)
++		return NULL;
+ 	dr = kmalloc_track_caller(tot_size, gfp);
+ 	if (unlikely(!dr))
+ 		return NULL;
+ 
+-	memset(dr, 0, tot_size);
++	memset(dr, 0, sizeof(*dr));
+ 	INIT_LIST_HEAD(&dr->node.entry);
+ 	dr->node.release = release;
+ 	return dr;
+@@ -110,7 +112,7 @@
+ {
+ 	struct devres *dr;
+ 
+-	dr = alloc_dr(release, size, gfp);
++	dr = alloc_dr(release, size, gfp | __GFP_ZERO);
+ 	if (unlikely(!dr))
+ 		return NULL;
+ 	set_node_dbginfo(&dr->node, name, size);
+@@ -135,7 +137,7 @@
+ {
+ 	struct devres *dr;
+ 
+-	dr = alloc_dr(release, size, gfp);
++	dr = alloc_dr(release, size, gfp | __GFP_ZERO);
+ 	if (unlikely(!dr))
+ 		return NULL;
+ 	return dr->data;
+@@ -747,41 +749,47 @@
+ /*
+  * Managed kzalloc/kfree
+  */
+-static void devm_kzalloc_release(struct device *dev, void *res)
++static void devm_kmalloc_release(struct device *dev, void *res)
+ {
+ 	/* noop */
+ }
+ 
+-static int devm_kzalloc_match(struct device *dev, void *res, void *data)
++static int devm_kmalloc_match(struct device *dev, void *res, void *data)
+ {
+ 	return res == data;
+ }
+ 
+ /**
+- * devm_kzalloc - Resource-managed kzalloc
++ * devm_kmalloc - Resource-managed kmalloc
+  * @dev: Device to allocate memory for
+  * @size: Allocation size
+  * @gfp: Allocation gfp flags
+  *
+- * Managed kzalloc.  Memory allocated with this function is
++ * Managed kmalloc.  Memory allocated with this function is
+  * automatically freed on driver detach.  Like all other devres
+  * resources, guaranteed alignment is unsigned long long.
+  *
+  * RETURNS:
+  * Pointer to allocated memory on success, NULL on failure.
+  */
+-void * devm_kzalloc(struct device *dev, size_t size, gfp_t gfp)
++void * devm_kmalloc(struct device *dev, size_t size, gfp_t gfp)
+ {
+ 	struct devres *dr;
+ 
+ 	/* use raw alloc_dr for kmalloc caller tracing */
+-	dr = alloc_dr(devm_kzalloc_release, size, gfp);
++	dr = alloc_dr(devm_kmalloc_release, size, gfp);
+ 	if (unlikely(!dr))
+ 		return NULL;
+ 
+-	set_node_dbginfo(&dr->node, "devm_kzalloc_release", size);
++	set_node_dbginfo(&dr->node, "devm_kmalloc_release", size);
+ 	devres_add(dev, dr->data);
+ 	return dr->data;
++}
++EXPORT_SYMBOL_GPL(devm_kmalloc);
++
++void *devm_kzalloc(struct device *dev, size_t size, gfp_t gfp)
++{
++	return devm_kmalloc(dev, size, gfp | __GFP_ZERO);
+ }
+ EXPORT_SYMBOL_GPL(devm_kzalloc);
+ 
+@@ -790,13 +798,13 @@
+  * @dev: Device this memory belongs to
+  * @p: Memory to free
+  *
+- * Free memory allocated with devm_kzalloc().
++ * Free memory allocated with devm_kmalloc().
+  */
+ void devm_kfree(struct device *dev, void *p)
+ {
+ 	int rc;
+ 
+-	rc = devres_destroy(dev, devm_kzalloc_release, devm_kzalloc_match, p);
++	rc = devres_destroy(dev, devm_kmalloc_release, devm_kmalloc_match, p);
+ 	WARN_ON(rc);
+ }
+ EXPORT_SYMBOL_GPL(devm_kfree);
+--- a/drivers/dma/Kconfig
++++ b/drivers/dma/Kconfig
+@@ -31,6 +31,12 @@
+ 
+ if DMADEVICES
+ 
++config XGB35_LEOPARD_DDR_SYNC
++	bool "Actions ATS3605 DDR synchronization slots"
++	depends on ARM && OF && MMU
++	help
++	  Provide the DDR completion handshake used by the XGB35 NAND modules.
++
+ comment "DMA Devices"
+ 
+ config INTEL_MID_DMAC
+--- a/drivers/dma/Makefile
++++ b/drivers/dma/Makefile
+@@ -38,3 +38,4 @@
+ obj-$(CONFIG_MMP_TDMA) += mmp_tdma.o
+ obj-$(CONFIG_DMA_OMAP) += omap-dma.o
+ obj-$(CONFIG_MMP_PDMA) += mmp_pdma.o
++obj-$(CONFIG_XGB35_LEOPARD_DDR_SYNC) += leopard-ddr-sync.o
+--- a/include/linux/device.h
++++ b/include/linux/device.h
+@@ -568,7 +568,8 @@
+ extern void devres_remove_group(struct device *dev, void *id);
+ extern int devres_release_group(struct device *dev, void *id);
+ 
+-/* managed kzalloc/kfree for device drivers, no kmalloc, always use kzalloc */
++/* Device-managed allocations. */
++extern void *devm_kmalloc(struct device *dev, size_t size, gfp_t gfp);
+ extern void *devm_kzalloc(struct device *dev, size_t size, gfp_t gfp);
+ extern void devm_kfree(struct device *dev, void *p);
+ 

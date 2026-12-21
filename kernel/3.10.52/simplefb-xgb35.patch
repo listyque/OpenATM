@@ -1,0 +1,19 @@
+--- a/drivers/video/simplefb.c
++++ b/drivers/video/simplefb.c
+@@ -185,2 +185,8 @@
+ 	info->fbops = &simplefb_ops;
++#ifdef CONFIG_XGB35_STOCK_DRIVER_TEST
++	{
++		extern void xgb35_lcd_attach_fb(struct fb_info *info);
++		xgb35_lcd_attach_fb(info);
++	}
++#endif
+ 	info->flags = FBINFO_DEFAULT;
+@@ -205,1 +211,7 @@
++#ifdef CONFIG_XGB35_STOCK_DRIVER_TEST
++	{
++		extern void xgb35_lcd_boot_logo(struct fb_info *info);
++		xgb35_lcd_boot_logo(info);
++	}
++#endif
+ 	dev_info(&pdev->dev, "fb%d: simplefb registered!\n", info->node);

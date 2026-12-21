@@ -1,0 +1,315 @@
+--- a/drivers/staging/android/ion/ion.c
++++ b/drivers/staging/android/ion/ion.c
+@@ -1273,148 +1273,6 @@
+ 	return 0;
+ }
+ 
+-static int check_vaddr_bounds(unsigned long start, unsigned long end)
+-{
+-	struct mm_struct *mm = current->active_mm;
+-	struct vm_area_struct *vma;
+-	int ret = 1;
+-
+-	if (end < start)
+-		goto out;
+-
+-	down_read(&mm->mmap_sem);
+-	vma = find_vma(mm, start);
+-	if (vma && vma->vm_start < end) {
+-		if (start < vma->vm_start)
+-			goto out_up;
+-		if (end > vma->vm_end)
+-			goto out_up;
+-		ret = 0;
+-	}
+-
+-out_up:
+-	up_read(&mm->mmap_sem);
+-out:
+-	return ret;
+-}
+-
+-static void _ion_outer_clean_range(phys_addr_t start, phys_addr_t end)
+-{
+-    outer_clean_range(start, end);
+-}
+-
+-static void _ion_outer_inv_range(phys_addr_t start, phys_addr_t end)
+-{
+-    outer_inv_range(start, end);
+-}
+-
+-static void _ion_outer_flush_range(phys_addr_t start, phys_addr_t end)
+-{
+-    outer_flush_range(start, end);
+-}
+-
+-static int _ion_do_cache_op(struct ion_client *client, struct ion_handle *handle,
+-			void *vaddr, unsigned long offset, unsigned long length,
+-			unsigned int cmd)
+-{
+-	void (*outer_cache_op)(phys_addr_t, phys_addr_t);
+-	struct ion_buffer *buffer;
+-	ion_phys_addr_t phy_addr;
+-	size_t phy_len;
+-	int ret = -EINVAL;
+-
+-	mutex_lock(&client->lock);
+-	if (!ion_handle_validate(client, handle)) {
+-		pr_err("%s: invalid handle passed to do_cache_op.\n", __func__);
+-		mutex_unlock(&client->lock);
+-		return -EINVAL;
+-	}
+-	buffer = handle->buffer;
+-	mutex_lock(&buffer->lock);
+-
+-	if ((buffer->flags & ION_FLAG_CACHED) == 0) {
+-		pr_warn("%s: non-cached buffer, no need to do cache_op\n", __func__);
+-		ret = 0;
+-		goto out;
+-	}
+-
+-	if (buffer->heap->ops->phys) {
+-		switch (cmd) {
+-		case ION_IOC_CLEAN_CACHES:
+-			pr_debug("ION_IOC_CLEAN_CACHES");
+-			__cpuc_flush_dcache_area(vaddr, length);
+-			outer_cache_op = _ion_outer_clean_range;
+-			break;
+-		case ION_IOC_INV_CACHES:
+-			pr_debug("ION_IOC_INV_CACHES");
+-			__cpuc_flush_dcache_area(vaddr, length);
+-			outer_cache_op = _ion_outer_inv_range;
+-			break;
+-		case ION_IOC_CLEAN_INV_CACHES:
+-			pr_debug("ION_IOC_CLEAN_INV_CACHES");
+-			__cpuc_flush_dcache_area(vaddr, length);
+-			outer_cache_op = _ion_outer_flush_range;
+-			break;
+-		default:
+-			pr_err("%s: unknown cache_op cmd 0x%x\n", __func__, cmd);
+-			goto out;
+-		}
+-
+-		ret = buffer->heap->ops->phys(buffer->heap, buffer, &phy_addr, &phy_len);
+-		if (ret != 0) {
+-			pr_err("%s: failed to get phy_addr of buffer\n", __func__);
+-			goto out;
+-		}
+-		if (offset < phy_len) {
+-			unsigned long pstart, pend;
+-
+-			pstart = phy_addr + offset;
+-			pend = pstart + length;
+-			if(pend > phy_addr + phy_len) {
+-				pr_warn("%s: range err, phy_len=%u offset=%lu length=%lu\n",
+-					__func__, phy_len, offset, length);
+-				pend = phy_addr + phy_len;
+-			}
+-			pr_debug("%s %d: outer_cache_op pstart %lx end %lx\n",
+-				__func__, __LINE__, pstart, pstart + length);
+-			
+-			outer_cache_op(pstart, pstart + length);
+-		} else {
+-			pr_err("%s: range err, phy_len=%u offset=%lu length=%lu\n",
+-				__func__, phy_len, offset, length);
+-		}
+-	} else {
+-		/* fallback to DMA-API */
+-		enum dma_data_direction dma_dir;
+-
+-		switch (cmd) {
+-		case ION_IOC_CLEAN_CACHES:
+-			dma_dir = DMA_TO_DEVICE;
+-			break;
+-		case ION_IOC_INV_CACHES:
+-			dma_dir = DMA_FROM_DEVICE;
+-			break;
+-		case ION_IOC_CLEAN_INV_CACHES:
+-			dma_dir = DMA_BIDIRECTIONAL;
+-			break;
+-		default:
+-			pr_err("%s: unknown cache_op cmd 0x%x\n", __func__, cmd);
+-			goto out;
+-		}
+-		/* must be paired to form a clean-and-invalidate operation. */
+-		dma_sync_sg_for_device(NULL, buffer->sg_table->sgl,
+-					   buffer->sg_table->nents, dma_dir);
+-		dma_sync_sg_for_cpu(NULL, buffer->sg_table->sgl,
+-					   buffer->sg_table->nents, dma_dir);
+-	}
+-
+-out:
+-	mutex_unlock(&buffer->lock);
+-	mutex_unlock(&client->lock);
+-	return ret;
+-
+-}
+-
+ /* fix up the cases where the ioctl direction bits are incorrect */
+ static unsigned int ion_ioctl_dir(unsigned int cmd)
+ {
+@@ -1516,53 +1374,6 @@
+ 		ret = dev->custom_ioctl(client, data.custom.cmd,
+ 						data.custom.arg);
+ 		break;
+-	}
+-	case ION_IOC_CLEAN_CACHES:
+-	case ION_IOC_INV_CACHES:
+-	case ION_IOC_CLEAN_INV_CACHES:
+-	{
+-		struct ion_flush_data data;
+-		unsigned long start, end;
+-		struct ion_handle *handle = NULL;
+-		int ret;
+-
+-		pr_debug("%s CLEAN_CACHES/INV_CACHES/CLEAN_INV_CACHES\n", __func__);
+-
+-		if (copy_from_user(&data, (void __user *)arg,
+-				sizeof(struct ion_flush_data))) {
+-			pr_err("%s: copy_from_user err\n", __func__);
+-			return -EFAULT;
+-		}
+-
+-		start = (unsigned long) data.vaddr;
+-		end = (unsigned long) data.vaddr + data.length;
+-
+-		if (check_vaddr_bounds(start, end)) {
+-			pr_err("%s: virtual address %p is out of bounds\n",
+-				__func__, data.vaddr);
+-			return -EINVAL;
+-		}
+-
+-		handle = ion_import_dma_buf(client, data.fd);
+-		if (IS_ERR(handle)) {
+-			pr_err("%s: Could not import handle: %d\n",
+-				__func__, (int)handle);
+-			return -EINVAL;
+-		}
+-
+-		ret = _ion_do_cache_op(client,
+-					handle,
+-					data.vaddr, data.offset, data.length,
+-					cmd);
+-
+-		ion_free(client, handle);
+-
+-		if (ret < 0) {
+-			pr_err("%s: heap cache_op err, ret=%d\n", __func__, ret);
+-			return ret;
+-		}
+-		break;
+-
+ 	}
+ 	default:
+ 		pr_err("%s: unknown ion ioctl cmd 0x%x\n", __func__, cmd);
+--- a/drivers/staging/android/ion/ion_cma_heap.c
++++ b/drivers/staging/android/ion/ion_cma_heap.c
+@@ -20,13 +20,15 @@
+ #include <linux/errno.h>
+ #include <linux/err.h>
+ #include <linux/dma-mapping.h>
++#include <linux/dma-contiguous.h>
++#include <linux/highmem.h>
+ 
+ #include "ion.h"
+ #include "ion_priv.h"
+ 
+-#define ION_CMA_ENABLE_ALLOC_TIME_CHK 1
+-
+-#define ION_CMA_ALLOCATE_FAILED -1
++#define ION_CMA_ENABLE_ALLOC_TIME_CHK 0
++
++#define ION_CMA_ALLOCATE_FAILED -ENOMEM
+ 
+ struct ion_cma_heap {
+ 	struct ion_heap heap;
+@@ -49,7 +51,7 @@
+ static int ion_cma_get_sgtable(struct device *dev, struct sg_table *sgt,
+ 			       void *cpu_addr, dma_addr_t handle, size_t size)
+ {
+-	struct page *page = virt_to_page(cpu_addr);
++	struct page *page = pfn_to_page(dma_to_pfn(dev, handle));
+ 	int ret;
+ 
+ 	ret = sg_alloc_table(sgt, 1, GFP_KERNEL);
+@@ -89,21 +91,19 @@
+ #endif
+ 
+ 	if (buffer->flags & ION_FLAG_CACHED) {
+-		/* 关于cached的更改, 大部分在kernel中.
+-		 * 原本是可以不动kernel的代码, 直接用dma_alloc_coherent分配完后再重新将页表
+-		 * 改为cached的, 但是这样1是重复call改页表浪费时间, 2是不好看.
+-		 * 故沿用改动最小的方式, 将原有的但是arm没有实现的API: dma_alloc_noncoherent
+-		 * 实现起来. */
+-		printk("++ION CMA 1 %ld \n", len);		
+-		info->cpu_addr = dma_alloc_noncoherent(dev, len, &(info->handle),
+-							GFP_HIGHUSER | __GFP_ZERO);
+-		printk("--\n");
+-
++		struct page *page = dma_alloc_from_contiguous(dev, len >> PAGE_SHIFT, 0);
++
++		if (page) {
++			info->cpu_addr = page_address(page);
++			if (info->cpu_addr) {
++				memset(info->cpu_addr, 0, len);
++				info->handle = pfn_to_dma(dev, page_to_pfn(page));
++			} else {
++				dma_release_from_contiguous(dev, page, len >> PAGE_SHIFT);
++			}
++		}
+ 	} else {
+-		printk("++ION CMA 2 %ld \n", len);	
+-		info->cpu_addr = dma_alloc_coherent(dev, len, &(info->handle),
+-							GFP_HIGHUSER | __GFP_ZERO);
+-		printk("--\n");	
++		info->cpu_addr = dma_alloc_coherent(dev, len, &info->handle, GFP_KERNEL);
+ 	}
+ 	if (!info->cpu_addr) {
+ 		dev_err(dev, "Fail to allocate CMA buffer\n");
+@@ -137,7 +137,8 @@
+ 	kfree(info->table);
+ free_mem:
+ 	if (buffer->flags & ION_FLAG_CACHED)
+-		dma_free_noncoherent(dev, len, info->cpu_addr, info->handle);
++		dma_release_from_contiguous(dev, virt_to_page(info->cpu_addr),
++					    len >> PAGE_SHIFT);
+ 	else
+ 		dma_free_coherent(dev, len, info->cpu_addr, info->handle);
+ err:
+@@ -154,7 +155,8 @@
+ 	dev_dbg(dev, "Release buffer %p\n", buffer);
+ 	/* release memory */
+ 	if (buffer->flags & ION_FLAG_CACHED)
+-		dma_free_noncoherent(dev, buffer->size, info->cpu_addr, info->handle);
++		dma_release_from_contiguous(dev, virt_to_page(info->cpu_addr),
++					    buffer->size >> PAGE_SHIFT);
+ 	else
+ 		dma_free_coherent(dev, buffer->size, info->cpu_addr, info->handle);
+ 	/* release sg table */
+@@ -202,8 +204,7 @@
+ 	struct ion_cma_buffer_info *info = buffer->priv_virt;
+ 
+ 	if (buffer->flags & ION_FLAG_CACHED)
+-		return dma_mmap_noncoherent(dev, vma, info->cpu_addr, info->handle,
+-					buffer->size);
++		return ion_heap_map_user(mapper, buffer, vma);
+ 	else
+ 		return dma_mmap_coherent(dev, vma, info->cpu_addr, info->handle,
+ 					buffer->size);
+--- a/drivers/base/dma-contiguous.c
++++ b/drivers/base/dma-contiguous.c
+@@ -100,2 +100,6 @@
++#if defined(CONFIG_XGB35_STOCK_DRIVER_TEST) && defined(CONFIG_ION)
++extern phys_addr_t __init xgb35_ion_cma_default(phys_addr_t size);
++#endif
++
+ void __init dma_contiguous_reserve(phys_addr_t limit)
+ {
+@@ -124,3 +128,6 @@
+ #endif
++#if defined(CONFIG_XGB35_STOCK_DRIVER_TEST) && defined(CONFIG_ION)
++		selected_size = xgb35_ion_cma_default(selected_size);
++#endif
+ 	}
+ 
