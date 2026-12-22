@@ -10,6 +10,14 @@
 
 Linux for handheld consoles built around Actions ATM7051H. Start with your device for hardware notes, or browse the two software collections if you already run OpenATM.
 
+## Interface in motion
+
+| [Retro Launcher](showcase/README.md#launcher) | [Multiboot](showcase/README.md#multiboot) |
+| --- | --- |
+| [![Platform selection](showcase/media/00-orchid.png)](showcase/media/launcher.mp4) | [![Boot targets](showcase/media/glacier-light.png)](showcase/media/glacier-light.mp4) |
+
+[Eight layouts and twelve palettes](showcase/README.md) · Captured from the Project X LCD buffer.
+
 ## Choose a handheld
 
 | Device | Display in landscape | Start here |

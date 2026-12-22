@@ -1,0 +1,49 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--a:#ffabce;--wash:#472034;--line:#ffffff22;font:16px/1.45 "Segoe UI",Arial,sans-serif;color:#f5f4fa;background:#0e1016}
+body{margin:0;background:radial-gradient(ellipse 75% 660px at 81% 140px,var(--wash),transparent 90%)}
+header,main{width:min(1300px,91vw);margin:auto}
+header,.bar,.line,footer,strong,nav,.rates,#looks{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{height:88px;border-bottom:1px solid var(--line)}
+strong{font-size:23px;letter-spacing:-1px}
+a,button{color:inherit;font:inherit;text-decoration:none;cursor:pointer}
+button,nav a{background:transparent;border:1px solid var(--line);border-radius:100px;padding:8px 16px;font-weight:600;font-size:14px;transition:background .2s}
+button:hover,a:hover{color:var(--a);border-color:var(--a)}
+nav{gap:4px}nav a{border:none;color:#b1b1bd}
+nav .on,button.on{color:white;background:#ffffff1a}
+#hero{display:grid;grid-template-columns:34fr 66fr;align-items:center;gap:4%;padding:64px 0 32px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(54px,6.1vw,96px);line-height:1;letter-spacing:-.07em;margin:19px 0 24px;font-weight:650}
+h2{font-size:clamp(30px,3.8vw,52px);letter-spacing:-.05em;line-height:1.15;margin:12px 0 30px}
+.line{flex-wrap:wrap;margin-bottom:26px}.line h2{margin-bottom:10px}
+p{color:#c6c6d1;font-size:clamp(16px,1.42vw,20px);max-width:38ch;line-height:1.55}
+small{font:600 12px/1.5 Consolas,monospace;letter-spacing:.13em;text-transform:uppercase;color:var(--a)}
+#looks{justify-content:flex-start;gap:8px;margin:29px 0 16px;flex-wrap:wrap}
+#looks button:before{content:"";display:inline-block;background:var(--sw);width:10px;height:10px;border-radius:100px;margin-right:8px}
+.primary{background:var(--a);color:#11121a;border:0;padding:13px 23px;font-size:16px}.primary:hover{color:#101219;filter:brightness(1.09)}
+.quiet{margin-left:12px;font-size:14px;color:#dddde6}
+video,img{display:block;width:100%;aspect-ratio:5/3;border-radius:12px;background:#0b0c11}
+.stage{min-width:0}.frame{border:1px solid #ffffff36;border-radius:24px;padding:11px;background:#14151d;box-shadow:0 22px 65px #0006}
+.bar{margin-top:14px}.bar small{color:#b6b5c2;letter-spacing:.06em}
+.rates button{padding:5px 10px;font:14px Consolas,monospace}
+#marks,.grid,.pair{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+#marks button,.grid button{text-align:left;padding:17px;border-radius:15px;background:#ffffff05}
+#marks span{display:block;font-size:17px;margin-top:8px}
+.chapter{border-top:1px solid var(--line);margin-top:64px;padding-top:45px}
+.pair{grid-template-columns:1fr 1fr}.pair b{display:block;margin-bottom:10px}
+input{width:100%;accent-color:var(--a);cursor:pointer}
+.grid button{padding:8px}.grid span{display:block;padding:9px}
+.grid img{border-radius:8px}
+footer{padding:36px 0 60px;gap:28px;flex-wrap:wrap}footer p{max-width:76ch;font-size:14px;color:#aaaab7}
+footer a{color:var(--a);font-weight:bold}
+dialog{background:#12141d;border:1px solid var(--line);width:min(95vw,130vh);border-radius:19px;padding:10px}
+dialog::backdrop{background:#05060bee}dialog form{position:absolute;top:15px;right:15px}dialog form button{background:#111c;font-size:22px}
+@media(max-width:850px){#hero{grid-template-columns:1fr;gap:24px;padding:36px 0 25px}p{max-width:56ch}.pair,.grid{grid-template-columns:1fr 1fr}#looks{margin:18px 0 12px}.chapter{margin-top:36px;padding-top:30px}}
+@media(max-width:570px){header{height:66px;gap:4px}strong{font-size:0;gap:0}nav a,#lang{padding:7px 10px}#marks,.pair{grid-template-columns:1fr}#marks{gap:7px}#marks button{padding:11px}#marks span{display:inline;margin-left:12px;font-size:14px}.grid{gap:6px}.grid span{font-size:12px;padding:4px}.rates{gap:3px}.bar small{font-size:10px}.frame{padding:6px;border-radius:18px}}
+#marks{display:block;color:#b8c5cc;font-size:15px}
+.pair select{font:600 16px system-ui;margin-bottom:12px;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:#1a1e29;color:#fff;max-width:100%}
+#looks button{padding:7px 10px}
+#looks{gap:6px}
+#looks .on{border-color:var(--a)}
+#film{cursor:pointer}
+.grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
