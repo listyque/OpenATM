@@ -22,10 +22,16 @@ Linux for handheld consoles built around Actions ATM7051H. Start with your devic
 
 ## Choose a handheld
 
-| Device | Display in landscape | Start here |
+| Specification | [XGB35](https://github.com/listyque/xgb35-firmware/blob/main/docs/hardware.md) | [Project X](https://github.com/listyque/OpenATM-ProjectX/blob/main/docs/hardware.md) |
 | --- | --- | --- |
-| [XGB35](https://github.com/listyque/xgb35-firmware) | 480 × 320 | Board identification, firmware, recovery and multiboot |
-| [Project X](https://github.com/listyque/OpenATM-ProjectX) | 800 × 480 | Display modes, controls and tested software |
+| SoC | Actions ATM7051H | Actions ATM7051H |
+| CPU | 4 × Cortex-A5 · ARMv7-A | 4 × Cortex-A5 · ARMv7-A |
+| GPU | PowerVR SGX540 | PowerVR SGX540 |
+| CPU / GPU during LCD test | 900 / 360 MHz | 900 / 360 MHz |
+| DDR3 | 256 MiB · SK hynix | 256 MiB · Nanya |
+| NAND | 8 GiB · Micron | 8 GiB · Micron |
+| LCD | 3.5″ · **480 × 320** · 3:2 | 4.3″ · **800 × 480** · 5:3 |
+| Board and photos | [XGB35 V2.0](https://github.com/listyque/xgb35-firmware/blob/main/docs/hardware.md) | [Project X · 7051-055](https://github.com/listyque/OpenATM-ProjectX/blob/main/docs/hardware.md) |
 
 ## Browse software
 

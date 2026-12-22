@@ -22,10 +22,16 @@ Linux для портативных консолей на базе Actions ATM70
 
 ## Выберите приставку
 
-| Устройство | Экран в альбомной ориентации | Что внутри |
+| Характеристика | [XGB35](https://github.com/listyque/xgb35-firmware/blob/main/docs/hardware.ru.md) | [Project X](https://github.com/listyque/OpenATM-ProjectX/blob/main/docs/hardware.ru.md) |
 | --- | --- | --- |
-| [XGB35](https://github.com/listyque/xgb35-firmware) | 480 × 320 | Ревизии платы, прошивки, восстановление и мультизагрузка |
-| [Project X](https://github.com/listyque/OpenATM-ProjectX/blob/main/README.ru.md) | 800 × 480 | Режимы вывода, управление и проверенные приложения |
+| SoC | Actions ATM7051H | Actions ATM7051H |
+| CPU | 4 × Cortex-A5 · ARMv7-A | 4 × Cortex-A5 · ARMv7-A |
+| GPU | PowerVR SGX540 | PowerVR SGX540 |
+| CPU / GPU в тесте LCD | 900 / 360 МГц | 900 / 360 МГц |
+| DDR3 | 256 МиБ · SK hynix | 256 МиБ · Nanya |
+| NAND | 8 ГиБ · Micron | 8 ГиБ · Micron |
+| LCD | 3,5″ · **480 × 320** · 3:2 | 4,3″ · **800 × 480** · 5:3 |
+| Плата и фотографии | [XGB35 V2.0](https://github.com/listyque/xgb35-firmware/blob/main/docs/hardware.ru.md) | [Project X · 7051-055](https://github.com/listyque/OpenATM-ProjectX/blob/main/docs/hardware.ru.md) |
 
 ## Каталоги
 
