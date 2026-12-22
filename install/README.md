@@ -15,8 +15,25 @@ Both captures show Project X. The XGB35 layout differs.
 | SuperX or Onion with RetroArch | [FCEUmm for glibc](https://github.com/listyque/OpenATM-Native-Emulators/blob/main/INSTALL.md) |
 | Building a firmware image | [Multiboot integration](#multiboot) |
 
-> [!IMPORTANT]
-> These archives are components. A complete first-install image is unavailable here. Never rename these files to `update.zip`, flash them with a disk imaging program or transplant another unit's partitions.
+<a id="sd-preview"></a>
+
+## OpenATM SD · Preview 1
+
+> [!WARNING]
+> **Experimental build for 256 MiB units.** Installation and rollback passed ARM QEMU tests. Physical cold boot remains unverified. Stock recovery writes the beginning of UPGRADE before model checks. Keep an independent recovery path even if your version matches.
+
+| Device | Stock version | Download |
+| --- | --- | --- |
+| [Project X](https://github.com/listyque/OpenATM-ProjectX/releases/tag/openatm-sd-preview-1) | 2.0.00.250902.1444 | [update.zip · 473 MB](https://github.com/listyque/OpenATM-ProjectX/releases/download/openatm-sd-preview-1/update.zip) |
+| [XGB35](https://github.com/listyque/xgb35-firmware/releases/tag/openatm-sd-preview-1) | 2.0.00.240519.1725 | [update.zip · 468 MB](https://github.com/listyque/xgb35-firmware/releases/download/openatm-sd-preview-1/update.zip) |
+
+1. Copy **one** matching `update.zip` to the root of an empty 16 GB or larger MBR microSD with a FAT32 first partition. Keep the name and leave the file intact.
+2. Insert with power off, connect power and start. Accept the update if prompted.
+3. Leave the card inserted and power connected through restart. Seven partitions are backed up to `atm-setup/backup`. Keep that directory private.
+
+**Return to stock.** Power off and remove the card. To remove the selector after installation, copy your own unit’s `restore/update.zip` to the root of an empty FAT32 card and apply it. This restores your MISC and a factory UPGRADE template. Previous UPGRADE changes are lost.
+
+XGB35 uses a RAM menu without production UBI services. Project X includes PowerVR drivers. The ADB daemon and Wi-Fi firmware are omitted. The separate procedures below are optional alternatives.
 
 ## XGB35
 
@@ -28,7 +45,7 @@ Both captures show Project X. The XGB35 layout differs.
 
 ## Project X
 
-The tested boot path uses stock U-Boot, MISC settings and a matched set of `openatm/boot/uImage`, `ramdisk.img` and `kernel.dtb`. The test installer depended on one unit's original partitions. Version 2.0.00.250902.1444 alone cannot establish compatibility. The image contains proprietary PowerVR and Wi-Fi components.
+The tested boot path uses stock U-Boot, MISC settings and a matched set of `openatm/boot/uImage`, `ramdisk.img` and `kernel.dtb`. The test installer depended on one unit's original partitions. Version 2.0.00.250902.1444 alone cannot establish compatibility. The earlier test image included proprietary PowerVR and Wi-Fi components.
 
 * **First installation.** Keep the stock setup until a kit for your revision is available. The [board profile](https://github.com/listyque/OpenATM-ProjectX) is a build input. XGB35 packages are incompatible.
 * **Existing OpenATM boot selector with stock fallback.** Leave `openatm/boot` and MISC intact when updating the data below. To check stock boot, power off and remove the card. MISC remains modified. Restore a verified card backup if booting with the card fails.

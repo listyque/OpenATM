@@ -8,6 +8,8 @@
 
 # OpenATM
 
+**[OpenATM SD · Preview 1 — install and restore](https://github.com/listyque/OpenATM/blob/main/install/README.md#sd-preview)** · QEMU tested only, 256 MiB
+
 **[Installation, updates and recovery](install/README.md)**
 
 Linux for handheld consoles built around Actions ATM7051H. Start with your device for hardware notes, or browse the two software collections if you already run OpenATM.

@@ -8,6 +8,8 @@
 
 # OpenATM
 
+**[OpenATM SD · Preview 1 — установка и возврат на сток](https://github.com/listyque/OpenATM/blob/main/install/README.ru.md#sd-preview)** · Только QEMU, 256 МиБ
+
 **[Установка, обновления и восстановление](install/README.ru.md)**
 
 Linux для портативных консолей на базе Actions ATM7051H. Если настраиваете приставку впервые, начните со страницы устройства. Если OpenATM уже установлен, переходите к каталогам.
