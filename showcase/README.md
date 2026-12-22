@@ -2,13 +2,17 @@
 
 # OpenATM · Project X
 
-All images were captured from the Project X LCD buffer at 800 × 480. Videos use uninterrupted excerpts recorded at 64.54 Hz. Display refresh does not measure how many distinct frames the app rendered.
+Captured from the Project X LCD buffer at 800 × 480. Compare eight Launcher layouts at matching points in the same route. See twelve Multiboot palettes below.
 
-Download the `showcase` folder, open `launcher.html` or `multiboot.html` and select EN. Choose two themes and press **Play together**. Use 0.25× to follow the focus ring.
+[Download both presentations](https://github.com/listyque/OpenATM/archive/refs/heads/main.zip) · Extract the archive, open `showcase/launcher.html` or `showcase/multiboot.html` and select EN. Choose two layouts and press **Play together**. Use 0.25× to follow the focus ring.
 
 ## Launcher
 
-[▶ Eight themes in three seconds](media/launcher.mp4) · Select a theme for its individual transition.
+[▶ Watch all eight platform pickers](media/launcher.mp4)
+
+**16 seconds per layout.** Enter the Mega Drive library, browse covers, return to the platform picker and scroll through systems.
+
+Transitions were captured in separate takes and timed using the LCD timestamps. Pauses between inputs leave the covers visible. Missed samples hold the previous frame. Video timing follows the 64.54 Hz display refresh.
 
 | [▶ Grid / Orchid](media/00-orchid.mp4) | [▶ Default / Lagoon](media/00-lagoon.mp4) |
 | --- | --- |
@@ -28,7 +32,7 @@ Download the `showcase` folder, open `launcher.html` or `multiboot.html` and sel
 
 ## Multiboot
 
-Scrolling and entering settings were captured separately and combined in each Glacier video.
+Two 16-second tours in Glacier. Watch the boot list scroll, open display settings and browse the categories.
 
 | [▶ Glacier Dark](media/glacier-dark.mp4) | [▶ Glacier Light](media/glacier-light.mp4) |
 | --- | --- |

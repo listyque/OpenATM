@@ -47,3 +47,13 @@ dialog::backdrop{background:#05060bee}dialog form{position:absolute;top:15px;rig
 #film{cursor:pointer}
 .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 @media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+#jumps{display:flex;gap:6px;flex-wrap:wrap}
+#jumps button{padding:6px 12px;font-size:13px}
+.timeline{gap:14px}
+.timeline output{white-space:nowrap;font:14px Consolas,monospace}
+.timeline button{font-size:20px;line-height:1;padding:6px 10px}
+.timeline input{min-width:40px}
+video:fullscreen{object-fit:contain;background:#000}
+@media(max-width:1000px){.timeline+.bar{flex-wrap:wrap}}
+@media(max-width:560px){#jumps button{font-size:12px;padding:5px 8px}}

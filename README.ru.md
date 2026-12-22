@@ -14,9 +14,9 @@ Linux для портативных консолей на базе Actions ATM70
 
 | [Retro Launcher](showcase/README.ru.md#launcher) | [Multiboot](showcase/README.ru.md#multiboot) |
 | --- | --- |
-| [![Выбор платформы](showcase/media/00-orchid.png)](showcase/media/launcher.mp4) | [![Выбор системы](showcase/media/glacier-light.png)](showcase/media/glacier-light.mp4) |
+| [![Выбор платформы](showcase/media/00-orchid.png)](showcase/media/00-orchid.mp4) | [![Выбор системы](showcase/media/glacier-light.png)](showcase/media/glacier-light.mp4) |
 
-[Восемь тем и двенадцать палитр](showcase/README.ru.md) · Кадры сняты с LCD Project X.
+[Восемь видео по 16 секунд и двенадцать палитр](showcase/README.ru.md) · Кадры сняты с LCD Project X.
 
 ## Выберите приставку
 

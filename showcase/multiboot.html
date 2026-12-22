@@ -10,7 +10,9 @@
 <div class="copy"><small id="issue"></small><h1></h1><p id="intro"></p><div id="looks"></div>
 <button class="primary" id="play"></button> <a class="quiet" id="save" download>↓ MP4</a></div>
 <div class="stage"><div class="frame"><video id="film" playsinline muted loop preload="metadata"></video></div>
-<div class="bar"><small>800 × 480　 /　 64.54 Hz</small><div class="rates"></div></div></div>
+<div class="bar timeline"><input id="position" type="range" min="0" max="16" step=".001" value="0" aria-label="Video timeline"><output id="stamp"></output><button id="expand" aria-label="Full screen">⛶</button></div>
+<div class="bar"><div id="jumps"></div><div class="rates"></div></div>
+<div class="bar"><small>800 × 480　 /　 64.54 Hz</small></div></div>
 </section>
 <div id="marks"></div>
 <section class="chapter"><small id="no2"></small><div class="line"><h2 id="compare"></h2><button class="primary" id="duet"></button></div>
