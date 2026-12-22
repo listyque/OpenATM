@@ -8,6 +8,8 @@
 
 # OpenATM
 
+**[35 ядер · 52 системы](https://github.com/listyque/OpenATM-Native-Emulators/blob/main/INSTALL.ru.md)　·　[6 игровых портов](https://github.com/listyque/OpenATM-Game-Ports/blob/main/README.ru.md)**
+
 **[OpenATM SD · Preview 1 — установка и возврат на сток](https://github.com/listyque/OpenATM/blob/main/install/README.ru.md#sd-preview)** · Только QEMU, 256 МиБ
 
 **[Установка, обновления и восстановление](install/README.ru.md)**

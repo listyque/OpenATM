@@ -19,6 +19,8 @@
 
 ## OpenATM SD · Preview 1
 
+После прошивки · **[35 ядер · 52 системы](https://github.com/listyque/OpenATM-Native-Emulators/blob/main/INSTALL.ru.md)　·　[6 игровых портов](https://github.com/listyque/OpenATM-Game-Ports/blob/main/README.ru.md)**
+
 > [!WARNING]
 > **Тестовая версия для 256 МиБ.** Установка и откат проверены в ARM QEMU. Холодный старт на приставках ещё не проверен. Штатный обновлятор записывает начало UPGRADE до проверки модели. Даже при совпадении версии нужен независимый способ восстановления.
 

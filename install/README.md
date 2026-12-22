@@ -19,6 +19,8 @@ Both captures show Project X. The XGB35 layout differs.
 
 ## OpenATM SD · Preview 1
 
+After installation · **[35 cores · 52 systems](https://github.com/listyque/OpenATM-Native-Emulators/blob/main/INSTALL.md)　·　[6 game ports](https://github.com/listyque/OpenATM-Game-Ports/blob/main/README.md)**
+
 > [!WARNING]
 > **Experimental build for 256 MiB units.** Installation and rollback passed ARM QEMU tests. Physical cold boot remains unverified. Stock recovery writes the beginning of UPGRADE before model checks. Keep an independent recovery path even if your version matches.
 
