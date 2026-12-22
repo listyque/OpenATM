@@ -1,0 +1,146 @@
+{
+  "soc": "ATM7051H",
+  "ram_mb": 256,
+  "launcher": {
+    "device": "XGB35",
+    "targets": [
+      [
+        "Onion OS",
+        "MainUI game library",
+        5,
+        "Browse the Onion library by console, pick a ROM or open an app. MainUI uses the game collection on the memory card."
+      ],
+      [
+        "FCAMOD",
+        "EmulationStation",
+        8,
+        "Open EmulationStation with FCAMOD's emulator profiles and game collections. Requires the FCAMOD bundle in ports/fcamod."
+      ],
+      [
+        "SuperX",
+        "RetroArch frontend",
+        4,
+        "Start the SuperX environment and use RetroArch to load emulator cores, content and controller profiles."
+      ],
+      [
+        "Linux Desktop",
+        "X11 over HDMI",
+        7,
+        "Open the windowed Linux desktop on an HDMI monitor. Choose its launch resolution in Settings."
+      ],
+      [
+        "Power Off",
+        "Shut down",
+        6,
+        "Press A to shut down. Press both volume keys together to select Power Off, or hold both for 1.5 seconds and release to shut down directly."
+      ],
+      [
+        "Alpine Linux",
+        "Local Linux shell",
+        0,
+        "Enter the local launcher for games, applications and system tools on the built-in display."
+      ],
+      [
+        "Stock OS",
+        "Factory game library",
+        1,
+        "Start the original factory game manager from the installed stock system image."
+      ],
+      [
+        "USB storage",
+        "MicroSD and internal disk",
+        2,
+        "Open the memory card and OPENATMNAND on your computer. Safely eject both disks, then press B to return to OpenATM and ADB. Internal exchange files are in /mnt/nand."
+      ],
+      [
+        "ADFU recovery",
+        "USB recovery mode",
+        3,
+        "Leave Linux and wait for a recovery image from a computer over USB. The menu closes and ADB disconnects."
+      ]
+    ]
+  },
+  "battery_ocv_percent_mv": [
+    [
+      0,
+      3400
+    ],
+    [
+      1,
+      3450
+    ],
+    [
+      2,
+      3495
+    ],
+    [
+      5,
+      3560
+    ],
+    [
+      10,
+      3609
+    ],
+    [
+      20,
+      3697
+    ],
+    [
+      30,
+      3745
+    ],
+    [
+      40,
+      3796
+    ],
+    [
+      50,
+      3856
+    ],
+    [
+      60,
+      3916
+    ],
+    [
+      70,
+      3976
+    ],
+    [
+      80,
+      4037
+    ],
+    [
+      90,
+      4107
+    ],
+    [
+      95,
+      4146
+    ],
+    [
+      99,
+      4180
+    ],
+    [
+      100,
+      4200
+    ]
+  ],
+  "display": {
+    "panel": "st7796s",
+    "width": 320,
+    "height": 480,
+    "rotation": 90,
+    "splash_magic": "0x53504C31",
+    "splash_size": 2048
+  },
+  "cpu_defaults": {
+    "mhz": 900,
+    "governor": "performance"
+  },
+  "gpu_clock_mhz": [
+    120,
+    360,
+    436
+  ]
+}

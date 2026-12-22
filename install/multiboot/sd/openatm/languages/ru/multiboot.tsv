@@ -1,0 +1,259 @@
+# Source text	Russian
+Sapphire	Сапфир
+Orchid	Орхидея
+Sea Glass	Морское стекло
+Pine	Хвоя
+Rose Quartz	Розовый кварц
+Pearl	Жемчуг
+Settings	Настройки
+Current settings	Текущие параметры
+Connected	Подключён
+Not connected	Не подключён
+Open	Открыть
+Back	Назад
+Select item	Выбор
+Local time	Местное время
+Device	Устройство
+Display, performance, time	Экран, скорость, время
+Adjust display and performance, set the date and time, run benchmarks, inspect the system and test the controls.	Настройте экран, производительность, дату и время. Здесь можно запустить тесты, посмотреть сведения о системе и проверить кнопки.
+MicroSD boot image	Система на microSD
+Start this Project X system from MicroSD.	Запустить эту систему Project X с карты microSD.
+MainUI game library	Библиотека MainUI
+Open the Onion library on MicroSD.	Открыть библиотеку Onion на карте microSD.
+Browse the Onion library by console, pick a ROM or open an app. MainUI uses the game collection on the memory card.	Выберите консоль, игру или приложение в библиотеке Onion. MainUI использует коллекцию с карты памяти.
+Open the FCAMOD environment on MicroSD.	Открыть FCAMOD с карты microSD.
+Open EmulationStation with FCAMOD's emulator profiles and game collections. Requires the FCAMOD bundle in ports/fcamod.	Открыть EmulationStation с профилями эмуляторов и коллекциями FCAMOD. Требуется пакет в ports/fcamod.
+RetroArch frontend	Интерфейс RetroArch
+Start the SuperX environment on MicroSD.	Запустить SuperX с карты microSD.
+Start the SuperX environment and use RetroArch to load emulator cores, content and controller profiles.	Запустить SuperX. В RetroArch доступны ядра эмуляторов, игры и профили контроллеров.
+Linux Desktop	Рабочий стол Linux
+X11 on HDMI or LCD	X11 через HDMI или на LCD
+X11 over HDMI	X11 через HDMI
+Open the desktop on HDMI when connected, or on the built-in screen.	Открыть рабочий стол на HDMI-мониторе или встроенном экране.
+Open the windowed Linux desktop on an HDMI monitor. Choose its launch resolution in Settings.	Открыть рабочий стол Linux на HDMI-мониторе. Разрешение выбирается в настройках.
+Local Linux shell	Локальная оболочка Linux
+Open the local OpenATM application launcher.	Открыть меню приложений OpenATM.
+Enter the local launcher for games, applications and system tools on the built-in display.	Открыть меню игр, приложений и системных утилит на встроенном экране.
+Return to Stock	Вернуться в сток
+Factory firmware on NAND	Заводская прошивка в NAND
+Restart Project X into its original factory firmware.	Перезагрузить Project X в заводскую прошивку.
+Stock OS	Заводская прошивка
+Factory game library	Заводское меню игр
+Start the original factory game manager from the installed stock system image.	Запустить заводское меню игр из установленного образа.
+USB storage	USB-накопители
+MicroSD and internal disk	MicroSD и внутренний диск
+Open the memory card and OPENATMNAND on your computer. Safely eject both disks, then press B to return to OpenATM and ADB. Internal exchange files are in /mnt/nand.	Открыть карту памяти и OPENATMNAND на компьютере. Извлеките оба диска в системе и нажмите B для возврата в OpenATM и ADB. Обменные файлы находятся в /mnt/nand.
+ADFU recovery	Восстановление ADFU
+USB recovery mode	Режим восстановления USB
+Return to the USB bootloader.	Вернуться в загрузчик USB.
+Leave Linux and wait for a recovery image from a computer over USB. The menu closes and ADB disconnects.	Выйти из Linux и ждать образ восстановления по USB. Меню закроется, ADB отключится.
+Power Off	Выключить
+Shut down	Выключение
+Shut down the console.	Выключить приставку.
+Press A to shut down. Press both volume keys together to select Power Off, or hold both for 1.5 seconds and release to shut down directly.	Нажмите A для выключения. Нажмите обе клавиши громкости, чтобы выбрать выключение. Удерживайте обе полторы секунды и отпустите, чтобы выключить приставку сразу.
+Default firmware	Прошивка по умолчанию
+Choose an installed system for automatic launch. Automatic uses the first installed firmware.	Выберите установленную систему для автозапуска. В режиме «Авто» выбирается первая установленная прошивка.
+Auto-start	Автозапуск
+Start the default firmware after 5 seconds. Press any button to stay in OpenATM for this boot.	Автозапуск прошивки по умолчанию через 5 секунд. Нажмите любую кнопку, чтобы остаться в OpenATM.
+Theme	Тема
+Choose a color palette for the OpenATM menu. The preview changes as you choose.	Выберите палитру меню OpenATM. Цвета меняются сразу.
+LCD backlight	Подсветка LCD
+Adjust the built-in screen's backlight. A lower setting uses less battery power.	Настройте подсветку встроенного экрана. Меньшая яркость экономит заряд.
+LCD gamma	Гамма LCD
+Adjust the midtones. Use the test pattern to check dark details.	Настройте средние тона. Проверьте детали в тенях по тестовой таблице.
+LCD contrast	Контраст LCD
+Adjust the separation of light and dark shades across the entire LCD.	Настройте разницу между светлыми и тёмными оттенками на экране.
+LCD brightness	Яркость LCD
+Raise or lower the whole picture signal. Use the gray scale to check clipping.	Поднимите или опустите уровень сигнала изображения. Проверьте потерю деталей по шкале серого.
+LCD lift	Уровень чёрного LCD
+Adjust black and the darker shades while keeping the white level.	Настройте чёрный и тёмные оттенки, сохраняя уровень белого.
+LCD saturation	Насыщенность LCD
+Adjust color intensity. Zero gives grayscale.	Настройте насыщенность цветов. Ноль превращает изображение в чёрно-белое.
+LCD test pattern	Тестовая таблица LCD
+Check color bars, low and high shades, and fine detail.	Проверьте цветовые полосы, светлые и тёмные оттенки и мелкие детали.
+Advanced options	Дополнительные настройки
+Tune the voltage and analog gamma curves of the built-in panel.	Настройте напряжение и аналоговые кривые гаммы встроенной панели.
+Panel VCOM (C5)	VCOM панели (C5)
+Adjust the common electrode voltage in 25 mV steps. Check flicker and image retention.	Настройте напряжение общего электрода с шагом 25 мВ. Проверьте мерцание и остаточное изображение.
+Panel drive (C1)	Напряжение панели (C1)
+Trim both gamma reference rails in 50 mV steps. Check shadow and highlight detail.	Настройте оба опорных уровня гаммы с шагом 50 мВ. Проверьте детали в тенях и светах.
+Panel gamma E0	Гамма панели E0
+Edit the positive-polarity curve against the test pattern.	Настройте кривую положительной полярности по тестовой таблице.
+Panel gamma E1	Гамма панели E1
+Edit the negative-polarity curve against the test pattern.	Настройте кривую отрицательной полярности по тестовой таблице.
+Reset defaults	Сбросить настройки
+Restore the defaults for this section. You will be asked to confirm.	Восстановить настройки раздела по умолчанию. Потребуется подтверждение.
+HDMI resolution	Разрешение HDMI
+Choose 720p or 1080p for HDMI.	Выберите 720p или 1080p для HDMI.
+CPU floor	Минимум ЦП
+Set the lowest CPU clock. Set the floor and ceiling to the same speed for a fixed clock.	Задайте минимальную частоту ЦП. Чтобы зафиксировать частоту, укажите одинаковые минимум и максимум.
+CPU ceiling	Максимум ЦП
+Set the highest clock Linux may use. The last choice is the board's CPU ceiling. Use CPU target to set a fixed speed.	Задайте максимальную частоту ЦП для Linux. Последнее значение соответствует пределу платы. Фиксированная частота задаётся отдельно.
+CPU governor	Режим частоты ЦП
+Choose how Linux adjusts CPU speed. The performance policy favors the highest allowed speed.	Выберите алгоритм изменения частоты ЦП. Режим производительности предпочитает максимальную доступную частоту.
+CPU target	Целевая частота ЦП
+In userspace mode, select a fixed frequency within the CPU floor and ceiling.	В режиме userspace выберите фиксированную частоту в заданных пределах.
+CPU cores	Ядра ЦП
+Bring one core online or offline. A range of 0-3 means four cores can run tasks.	Включите или отключите ядро. Диапазон 0-3 означает, что доступны четыре ядра.
+GPU clock	Частота GPU
+A selects the highest profile. Left and Right cycle through rates. The new clock takes effect the next time PowerVR starts.	A выбирает самый быстрый профиль. Влево и вправо меняют частоту. Новое значение применяется при следующем запуске PowerVR.
+Linux memory	Память Linux
+Total RAM available to Linux after hardware reservations. This read-only value is set at boot.	Объём ОЗУ, доступный Linux после резерва для оборудования. Значение определяется при загрузке.
+Swappiness	Склонность к подкачке
+When RAM is tight, higher values favor swapping out idle app memory. Lower values favor dropping cached files.	При нехватке ОЗУ высокое значение чаще вытесняет память приложений в подкачку, низкое чаще освобождает файловый кэш.
+DDR loader	Загрузчик DDR
+Entry path and memory clock reported to this Linux boot after OpenATM trained DDR.	Способ запуска и частота памяти, переданные Linux после настройки DDR.
+CPU integer	Целочисленный тест ЦП
+A runs a single-core xorshift32 workload. Result in millions of verified iterations per second.	A запускает xorshift32 на одном ядре. Результат в миллионах проверенных итераций в секунду.
+RAM copy	Копирование в ОЗУ
+A copies two 8 MiB working buffers and checks the result. Speed counts payload bytes.	A копирует два буфера по 8 МиБ и сверяет результат. Скорость учитывает полезные данные.
+LCD rotation	Поворот изображения
+A times the launcher's RGB565 rotation on a 480 x 320 buffer in RAM. Result in megapixels per second.	A замеряет скорость поворота RGB565 в буфере 480 на 320 в ОЗУ. Результат в мегапикселях в секунду.
+GPU triangle	Рисование треугольника GPU
+A measures a 256 x 256 offscreen GLES2 draw and finish on SGX540. Requires the PowerVR runtime.	A измеряет отрисовку GLES2 в буфере 256 на 256 на SGX540. Требуется среда PowerVR.
+NAND read	Чтение NAND
+A reads a 4 MiB window from physical NAND on Project X or the user volume on XGB35.	A читает 4 МиБ из NAND на Project X или из пользовательского раздела на XGB35.
+MicroSD read	Чтение microSD
+A repeatedly reads a 4 MiB window with direct I/O. The card can stay mounted.	A многократно читает 4 МиБ напрямую. Карту можно оставить смонтированной.
+DDR clock	Частота DDR
+The bootloader sets DDR before Linux starts. A RAM test can offer additional board-verified profiles.	Загрузчик настраивает DDR до Linux. Тест в ОЗУ может предложить дополнительные проверенные профили платы.
+Time zone	Часовой пояс
+Set the local offset from UTC in 15-minute steps. Adjust this when daylight saving time changes.	Задайте смещение от UTC с шагом 15 минут. Учитывайте переход на летнее время.
+Clock format	Формат часов
+Use a 24-hour clock or a 12-hour clock with AM and PM.	Выберите 24-часовой формат или 12-часовой с AM и PM.
+Year	Год
+Month	Месяц
+Day	День
+Hour	Час
+Minute	Минута
+Adjust the local date. The setting is retained across reboots.	Настройте местную дату. Значение сохраняется после перезагрузки.
+Adjust the local time. The setting is retained across reboots.	Настройте местное время. Значение сохраняется после перезагрузки.
+System info	Сведения о системе
+Inspect the kernel, CPU, memory, display, battery and storage. Scroll for more readings.	Посмотрите сведения о ядре, ЦП, памяти, экране, батарее и накопителях. Прокрутите список для остальных значений.
+Dim LCD after	Приглушить экран через
+Lower the LCD backlight after this much time without input. Press a button or move a stick to restore it.	Уменьшить подсветку при бездействии. Нажмите кнопку или сдвиньте стик, чтобы восстановить яркость.
+Turn LCD off after	Погасить экран через
+Switch off the built-in LCD backlight after this much time without input. The console can still run.	Выключить подсветку встроенного экрана при бездействии. Приставка продолжит работать.
+Power off after	Выключить через
+Shut down the console cleanly after this much time without input.	Штатно выключить приставку после указанного времени бездействия.
+Dim backlight	Яркость в простое
+Set the maximum backlight level while the LCD is dimmed.	Задайте яркость подсветки в режиме затемнения.
+Status LED	Индикатор состояния
+Choose Default, Off, On or Blink for the board's status indicator.	Выберите режим индикатора: по умолчанию, выкл., вкл. или мигание.
+Display	Экран
+LCD, HDMI, theme	LCD, HDMI, тема
+Adjust the internal screen, HDMI resolution and menu colors.	Настройте встроенный экран, разрешение HDMI и цвета меню.
+Performance	Производительность
+CPU, GPU, DDR	ЦП, GPU, DDR
+Tune CPU, GPU and memory clocks using the profiles supplied by this device.	Настройте частоты ЦП, GPU и памяти с помощью профилей приставки.
+Date & time	Дата и время
+Clock, zone, format	Часы, пояс, формат
+Set the console's local time and the format used in the menu.	Задайте местное время и формат часов в меню.
+Benchmarks	Тесты скорости
+CPU, GPU, storage	ЦП, GPU, накопитель
+Each test measures six seconds of work. Results are saved after the test.	Каждый тест измеряет шесть секунд работы. Результаты сохраняются после окончания.
+System	Система
+Info, memory, swap	Сведения, память, подкачка
+Inspect the system, see the DDR boot mode and tune Linux swap behavior.	Посмотрите сведения о системе, режим запуска DDR и настройки подкачки Linux.
+Controls	Управление
+Gamepad tester	Проверка геймпада
+Press buttons or move either stick. Tested buttons stay tinted. Select+Start clears readings. Hold B or press Esc to return.	Нажимайте кнопки и двигайте стики. Проверенные кнопки подсвечены. Select+Start сбрасывает показания. Удерживайте B или нажмите Esc для возврата.
+Power	Питание
+Idle timers, LED	Таймеры, индикатор
+Set idle dimming, screen blanking, automatic shutdown and the status LED.	Настройте затемнение, отключение экрана, автоотключение и индикатор.
+Button bindings	Назначение кнопок
+Built-in gamepad	Встроенный геймпад
+Change what each physical button sends to games and apps. X restores defaults before saving.	Назначьте действия физических кнопок в играх и приложениях. X возвращает исходные значения для сохранения.
+Startup	Загрузка
+Default firmware, auto-start	Прошивка, автозапуск
+Choose what happens when the OpenATM menu opens.	Выберите, что происходит при открытии меню OpenATM.
+Panel calibration	Калибровка панели
+Adjust the LCD panel itself. A opens an analog gamma curve.	Настройте саму матрицу LCD. A открывает кривую аналоговой гаммы.
+A   Open	A   Открыть
+A   Start	A   Запустить
+A   Edit	A   Изменить
+A   Reset	A   Сбросить
+Automatic	Авто
+On (5 s)	Вкл. (5 с)
+Off	Выкл.
+On	Вкл.
+Default	По умолчанию
+Blink	Мигает
+Unavailable	Недоступно
+Loading...	Загрузка...
+Loading storage	Подключение накопителя
+Loading saved settings	Чтение настроек
+Internal storage unavailable	Внутреннее хранилище недоступно
+Could not save settings	Не удалось сохранить настройки
+Could not save to storage	Не удалось записать на накопитель
+Could not save benchmark	Не удалось сохранить результат
+Saved	Сохранено
+Saved for this session	Сохранено до перезагрузки
+Saving settings...	Сохранение настроек...
+Reset cancelled	Сброс отменён
+Defaults selected. A saves.	Выбраны исходные значения. A сохраняет.
+Reset this section? A confirms, B cancels.	Сбросить этот раздел? A подтверждает, B отменяет.
+Limit reached or driver unavailable	Достигнут предел или недоступен драйвер
+This target needs the full multiboot image.	Для запуска нужен полный образ мультибута.
+Wait for the current benchmark to finish	Дождитесь окончания текущего теста
+Userspace mode	Режим userspace
+DDR profile unavailable	Профиль DDR недоступен
+Driver default	По умолчанию драйвера
+12-hour	12 часов
+24-hour	24 часа
+CPU clock unavailable	Частота ЦП недоступна
+GPU clock unavailable	Частота GPU недоступна
+MicroSD   mount unavailable	MicroSD   не подключена
+Auto-start in	Автозапуск через
+s	с
+min	мин
+Online CPUs	Активные ядра ЦП
+Governor	Управление частотой
+RAM profile	Профиль ОЗУ
+available	доступно
+Battery	Батарея
+Charging	Заряжается
+Discharging	Разряжается
+Full	Заряжена
+Not charging	Зарядка отключена
+Unknown	Неизвестно
+free	свободно
+Uptime	Время работы
+Details	Сведения
+Launch failed	Ошибка запуска
+OpenATM Multiboot	Мультибут OpenATM
+Saving settings...    B   Cancel	Сохранение настроек...    B   Отмена
+Preparing storage...    B   Cancel	Подключение накопителя...    B   Отмена
+Opening Onion when MicroSD is ready    B   Cancel	Запуск Onion после чтения microSD    B   Отмена
+Opening after storage is ready    B   Cancel	Запуск после подключения накопителя    B   Отмена
+A   Reset    B   Back	A   Сброс    B   Назад
+Left/Right   Change    A   Max    B   Back	Влево/вправо   Изменить    A   Макс.    B   Назад
+Left/Right   Change    A   Save    X   Reset    B   Back	Влево/вправо   Изменить    A   Сохранить    X   Сброс    B   Назад
+A   Open    B   Back	A   Открыть    B   Назад
+A   Run    B   Back	A   Запустить    B   Назад
+Left/Right   Change    B   Back	Влево/вправо   Изменить    B   Назад
+Up/Down   Scroll    B   Back	Вверх/вниз   Прокрутка    B   Назад
+Select+Start Reset   Hold B / Esc Back	Select+Start   Сброс    Удерж. B / Esc   Назад
+B   Back	B   Назад
+X   Info	X   Сведения
+This setting is configured on MicroSD	Эта настройка берётся с карты microSD
+Up/Down   Setting   Left/Right   Adjust   B   Back	Вверх/вниз   Пункт    Влево/вправо   Настройка    B   Назад
+Bindings unavailable	Назначение кнопок недоступно
+Wait for the benchmark to finish	Дождитесь окончания теста
+Panel unavailable	Панель недоступна
+Could not reset the panel	Не удалось сбросить настройки панели
+Defaults restored	Восстановлены исходные настройки
+Could not apply all defaults	Не удалось применить все исходные настройки
+Some settings could not be reset	Часть настроек не удалось сбросить
+Saving defaults...	Сохранение исходных настроек...
+No record	Нет данных
+Running...	Выполняется...
+A  Run	A  Запустить
+Could not apply bindings	Не удалось применить назначение кнопок
+Could not save or restore bindings	Не удалось сохранить или восстановить кнопки
+Could not save bindings	Не удалось сохранить назначение кнопок
+Saving bindings...	Сохранение назначения кнопок...
+User NAND read	Чтение пользовательского раздела NAND
+Up/Down   Point   Left/Right   Adjust   B   Back	Вверх/вниз   Точка    Влево/вправо   Настройка    B   Назад
+PowerVR profiles require the standard DDR clock on this board.	Профили PowerVR требуют штатной частоты DDR на этой плате.
+Left shows the live clock. Test is the highest rate that passed the ADFU RAM check. PowerVR uses the boot profile.	Слева текущая частота. Значение теста подтверждено запуском через ADFU в ОЗУ. PowerVR использует загрузочный профиль.

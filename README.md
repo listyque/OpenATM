@@ -8,6 +8,8 @@
 
 # OpenATM
 
+**[Installation, updates and recovery](install/README.md)**
+
 Linux for handheld consoles built around Actions ATM7051H. Start with your device for hardware notes, or browse the two software collections if you already run OpenATM.
 
 ## Interface in motion

@@ -1,0 +1,119 @@
+{
+  "soc": "ATM7051H",
+  "ram_mb": 256,
+  "launcher": {
+    "device": "Project X",
+    "targets": [
+      [
+        "Onion OS",
+        "MainUI game library",
+        5,
+        "Open the Onion library on MicroSD."
+      ],
+      [
+        "FCAMOD",
+        "EmulationStation",
+        8,
+        "Open the FCAMOD environment on MicroSD."
+      ],
+      [
+        "SuperX",
+        "RetroArch frontend",
+        4,
+        "Start the SuperX environment on MicroSD."
+      ],
+      [
+        "Linux Desktop",
+        "X11 on HDMI or LCD",
+        7,
+        "Open the desktop on HDMI when connected, or on the built-in screen."
+      ],
+      [
+        "Alpine Linux",
+        "Local Linux shell",
+        0,
+        "Open the local OpenATM application launcher."
+      ],
+      [
+        "Return to Stock",
+        "Factory firmware on NAND",
+        1,
+        "Restart Project X into its original factory firmware."
+      ],
+      [
+        "ADFU recovery",
+        "USB recovery mode",
+        3,
+        "Return to the USB bootloader."
+      ],
+      [
+        "Power Off",
+        "Shut down",
+        6,
+        "Shut down the console."
+      ]
+    ]
+  },
+  "battery_ocv_percent_mv": [
+    [
+      0,
+      3400
+    ],
+    [
+      10,
+      3609
+    ],
+    [
+      20,
+      3697
+    ],
+    [
+      30,
+      3745
+    ],
+    [
+      40,
+      3796
+    ],
+    [
+      50,
+      3856
+    ],
+    [
+      60,
+      3916
+    ],
+    [
+      70,
+      3976
+    ],
+    [
+      80,
+      4037
+    ],
+    [
+      90,
+      4107
+    ],
+    [
+      100,
+      4180
+    ]
+  ],
+  "display": {
+    "panel": "jd9161c",
+    "width": 480,
+    "height": 800,
+    "rotation": 270
+  },
+  "cpu_defaults": {
+    "mhz": 900,
+    "governor": "userspace"
+  },
+  "gpu_clock_mhz": [
+    120,
+    360
+  ],
+  "gpu_required_ddr_mhz": 360,
+  "ddr_test_max_mhz": 396
+}
